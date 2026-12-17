@@ -19,4 +19,4 @@
 | [text-unicode.json](../examples/text-unicode.json) | Кириллица и буквальная замена |
 | [transforms.json](../examples/transforms.json) | Перенос, поворот и масштаб |
 
-После каждой мутации выполняйте inspect и preview; при unknown/timed_out/partial не выполняйте автоматический повтор. Готовые живые сценарии в test/integration-drawing.mjs, integration-production.mjs, integration-layout.mjs и integration-import.mjs создают и закрывают только собственные документы.
+После каждой мутации выполняйте inspect; preview не создаётся автоматически и вызывается только по явной просьбе пользователя (вопрос «Нужно превью?» задаётся лишь как необязательное примечание и не останавливает рисование; отсутствие ответа 10 секунд = отказ). При unknown/timed_out/partial не выполняйте автоматический повтор. Готовые живые сценарии в test/integration-drawing.mjs, integration-production.mjs, integration-layout.mjs и integration-import.mjs создают и закрывают только собственные документы.

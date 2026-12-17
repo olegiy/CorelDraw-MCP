@@ -64,8 +64,7 @@
     }
   ],
   "postchecks": [
-    "corel_inspect_document",
-    "corel_preview"
+    "corel_inspect_document"
   ],
   "limitations": [
     "MCP: SHA-256/size_bytes заменить фактическим fingerprint локального файла. В агенте эти поля вычисляет host и не задаёт модель.",

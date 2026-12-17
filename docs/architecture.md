@@ -83,9 +83,9 @@ Inspection возвращает ограниченный список effects с
 
 ## Host, история и обновление
 
-Policy v3 пересекает явную capability table с MCP-каталогом. Системные поля скрыты во всех корневых
+Policy v4 пересекает явную capability table с MCP-каталогом. Системные поля скрыты во всех корневых
 JSON Schema alternatives. Frozen document, operation/scope digest, Stop, owner identity и бюджет postchecks
-повторно проверяются перед dispatch. После drawing резервируются inspect/preview той же страницы.
+повторно проверяются перед dispatch. После drawing резервируется inspect той же страницы; preview не создаётся автоматически и вызывается только по явной просьбе пользователя.
 Revision не генерируется host. Import fingerprint фиксируется host и recheck выполняется до отправки.
 
 CSRF/bootstrap, Credential Manager, provider contract, secret redaction и существующая access policy

@@ -50,8 +50,12 @@ class FixtureProvider:
                     arguments={'page_index': 1, 'static_ids': [1001], 'action': 'set_text', 'text': 'key-only fixture'}),))
             images = [part['image_url']['url'] for item in history if isinstance(item.get('content'), list)
                       for part in item['content'] if part.get('type') == 'image_url']
-            assert images and all(url.startswith('data:image/png;base64,') for url in images)
             if self.turn == 2:
+                assert images == [], 'Drawing must not create or attach a preview automatically'
+                return Completion(tool_calls=(NativeToolCall(id=new_id(), name='corel_preview',
+                    arguments={'target': 'page'}),))
+            assert images and all(url.startswith('data:image/png;base64,') for url in images)
+            if self.turn == 3:
                 return Completion(tool_calls=(NativeToolCall(id=new_id(), name='corel_export',
                     arguments={'path': str(self.export_path), 'format': 'png'}),))
             assert self.export_path.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n'

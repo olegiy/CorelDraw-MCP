@@ -26,7 +26,7 @@
       }
     }
   ],
-  "postchecks": ["corel_inspect_document", "corel_preview"],
+  "postchecks": ["corel_inspect_document"],
   "limitations": [
     "Требуется execution_mode=hybrid и проверенный готовый runtime. Максимум 1000 элементов, 100000 UTF-16 и 1 МиБ входного JSON.",
     "Только заявленные простые фигуры и заливки. При partial/unknown/ошибке повтор и другой backend не допускаются."

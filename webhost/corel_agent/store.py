@@ -673,7 +673,7 @@ class Store:
             try:
                 prepared = PreparedOperation.model_validate_json(row['prepared'])
                 if (prepared.operation_id != row['id'] or prepared.run_id != row['run_id']
-                        or prepared.policy_version not in {1, 2, 3}):
+                        or prepared.policy_version not in {1, 2, 3, 4}):
                     raise ValueError
                 if row['state'] == 'prepared' and row['job_id'] is None:
                     sent = db.execute("SELECT 1 FROM events WHERE json_extract(payload,'$.type') "
@@ -685,12 +685,12 @@ class Store:
                     reason = 'PENDING_JOB' if row['job_id'] else 'DISPATCH_OUTCOME_UNKNOWN'
                 elif row['outcome'] not in {'succeeded', 'failed'}:
                     reason = 'OUTCOME_UNKNOWN'
-                elif row['cleaned'] != 'true':
+                elif row['cleaned'] != 'true' and not (row['job_id'] is None and row['outcome'] == 'failed'):
                     reason = 'CLEANUP_NOT_PROVEN'
                 elif row['result_id'] != row['id'] or row['result_job'] != row['job_id']:
                     reason = 'REPORT_UNCONFIRMED'
                 elif row['job_id'] is None:
-                    if row['outcome'] != 'failed' or row['applied'] != 'false':
+                    if row['outcome'] != 'failed' or row['applied'] == 'true':
                         reason = 'REPORT_UNCONFIRMED'
                 elif (prepared.digest != Policy.operation_digest(prepared)
                       or row['report_job'] != row['job_id'] or row['report_status'] != row['outcome']

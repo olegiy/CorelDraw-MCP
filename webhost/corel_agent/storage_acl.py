@@ -33,6 +33,13 @@ def ensure_private(directory):
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
     try:
         sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        # Windows gives new files the creator's default owner: the current user normally,
+        # the Administrators group when the host runs elevated. Ownership grants no read
+        # access by itself, so the DACL below stays the only enforcing check.
+        allowed_owners = {win32security.ConvertSidToStringSid(sid)}
+        default_owner = win32security.GetTokenInformation(token, win32security.TokenOwner)
+        if default_owner is not None:
+            allowed_owners.add(win32security.ConvertSidToStringSid(default_owner))
         descriptor = win32security.GetNamedSecurityInfo(str(directory), win32security.SE_FILE_OBJECT,
             win32security.DACL_SECURITY_INFORMATION | win32security.OWNER_SECURITY_INFORMATION)
         acl = descriptor.GetSecurityDescriptorDacl()
@@ -59,8 +66,10 @@ def ensure_private(directory):
                 descriptor = win32security.GetNamedSecurityInfo(str(child), win32security.SE_FILE_OBJECT,
                     win32security.DACL_SECURITY_INFORMATION | win32security.OWNER_SECURITY_INFORMATION)
                 child_acl = descriptor.GetSecurityDescriptorDacl()
-                if (descriptor.GetSecurityDescriptorOwner() != sid or child_acl is None or
-                        child_acl.GetAceCount() == 0 or any(
+                child_owner = descriptor.GetSecurityDescriptorOwner()
+                if (child_owner is None or
+                        win32security.ConvertSidToStringSid(child_owner) not in allowed_owners or
+                        child_acl is None or child_acl.GetAceCount() == 0 or any(
                             child_acl.GetAce(index)[0][0] != 0 or child_acl.GetAce(index)[2] != sid
                             for index in range(child_acl.GetAceCount()))):
                     raise AgentError('STORAGE_ACL_UNSAFE', 'Вложенные данные имеют непроверенные права; содержимое не изменено.', 503)

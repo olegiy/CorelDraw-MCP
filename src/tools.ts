@@ -3,6 +3,7 @@ import { win32 } from 'node:path';
 import type { Arguments } from './types.js';
 import { drawingToolDefinitions } from './drawing-tools.js';
 import { batchToolDefinitions } from './batch-tools.js';
+import { JOB_ID_RE } from './job-id.js';
 
 z.config(z.locales.ru());
 
@@ -41,7 +42,7 @@ const shapeIds = z
   .max(100)
   .refine((ids) => new Set(ids).size === ids.length, 'StaticID не должны повторяться.');
 const offset = z.number().int().min(0).max(10000000).default(0);
-export const jobIdSchema = z.string().regex(/^(?:[a-f0-9-]{36}|req-[a-f0-9]{64})$/, 'Нужен точный job_id.');
+export const jobIdSchema = z.string().regex(JOB_ID_RE, 'Нужен точный job_id.');
 export interface Definition {
   schema: z.ZodType<Arguments>;
   description: string;
@@ -222,7 +223,7 @@ export const toolDefinitions: Record<string, Definition> = {
       })
       .transform((args) => ({ ...args, target: args.target ?? args.range ?? 'page' })),
     readOnly: true,
-    description: 'PNG-превью страницы или выделения (`target=page|selection`). Получить изображение через corel_get_job.',
+    description: 'PNG-превью страницы или выделения (`target=page|selection`). Только по явной просьбе пользователя: не вызывать автоматически после рисования, проверки, сохранения или экспорта. Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ. Получить изображение через corel_get_job.',
   },
   corel_describe_api: {
     schema: z
@@ -304,6 +305,23 @@ export const toolDefinitions: Record<string, Definition> = {
     local: true,
     description:
       'Удалить выбранные внутренние артефакты после проверки prune_token; компактный отчёт и идемпотентность сохраняются.',
+  },
+  corel_acknowledge_outcome: {
+    schema: z.strictObject({
+      ...request,
+      job_id: jobIdSchema,
+      note: z
+        .string()
+        .trim()
+        .min(3)
+        .max(2000)
+        .describe('Что именно проверено в документе/отчёте перед явным разбором небезопасного исхода.'),
+    }),
+    readOnly: false,
+    destructive: true,
+    local: true,
+    description:
+      'После проверки состояния документа явно разобрать unknown/частичный исход и снять запрет новых правок. Не меняет исход задания, не удаляет отчёты и не повторяет операцию.',
   },
 };
 export const getJobSchema = z.strictObject({

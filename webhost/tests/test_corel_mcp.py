@@ -75,6 +75,16 @@ async def test_transport_loss_before_job_id_uncertain():
     assert len(session.calls) == 1
 
 
+def test_local_failure_without_job_is_not_applied():
+    mcp = implementation("corel_mcp").CorelMcp(session=ScriptedSession())
+    op = operation()
+    failed = mcp._result(op, {"error": {"code": "SAFETY_BARRIER", "message": "blocked before dispatch"}})
+    assert failed.outcome == "failed" and failed.job_id is None and failed.applied is False
+    unknown_job = mcp._result(op, {"job_id": "known-job", "status": "failed",
+                                   "error": {"message": "worker failed"}})
+    assert unknown_job.applied is None
+
+
 async def test_poll_timeout_is_monitoring_degraded():
     session = ScriptedSession(fail_poll=True)
     mcp = implementation("corel_mcp").CorelMcp(session=session, poll_interval=0.01)

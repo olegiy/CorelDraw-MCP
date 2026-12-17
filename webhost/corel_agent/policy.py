@@ -15,7 +15,7 @@ from .contracts import AgentError, PreparedOperation, RiskDecision, ToolDefiniti
 from .privacy import Privacy
 from .store import canonical, fingerprint
 
-POLICY_VERSION = 3
+POLICY_VERSION = 4
 GLOBAL_TOOLS = frozenset({'corel_status', 'corel_describe_api'})
 READ_ONLY = GLOBAL_TOOLS | frozenset({"corel_inspect_document", "corel_preview",
     'corel_measure_shapes', 'corel_inspect_curve', 'corel_find_text', 'corel_preflight'})
@@ -37,7 +37,7 @@ SYSTEM_FIELDS = frozenset({
 })
 EXPORT_ONLY = frozenset({"color_mode", "jpeg_compression", "tiff_compression", "use_document_profile", "transparent", "text_mode"})
 POSTCHECKS = {
-    **{tool: ("corel_inspect_document", "corel_preview") for tool in DRAWING_MUTATIONS},
+    **{tool: ("corel_inspect_document",) for tool in DRAWING_MUTATIONS},
     "corel_create_document": ("corel_inspect_document",),
     "corel_open_document": ("corel_inspect_document",),
     "corel_save_document": ("corel_inspect_document",),
@@ -176,7 +176,14 @@ class Policy:
                     continue
             elif name not in GLOBAL_TOOLS and not context.document_id:
                 continue
-            description = tool.description if name != "corel_export" else "Экспорт PNG/SVG/PDF по абсолютному пути; существующий файл заменяется автоматически."
+            if name == "corel_export":
+                description = "Экспорт PNG/SVG/PDF по абсолютному пути; существующий файл заменяется автоматически."
+            elif name == "corel_preview":
+                description = ("PNG-превью страницы или выделения. Только по явной просьбе пользователя: "
+                    "не вызывать автоматически после рисования, проверки, сохранения или экспорта. "
+                    "Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ.")
+            else:
+                description = tool.description
             result.append(ToolDefinition(name=name, description=description,
                 input_schema=self.input_schema(name, context), annotations=tool.annotations))
         return result

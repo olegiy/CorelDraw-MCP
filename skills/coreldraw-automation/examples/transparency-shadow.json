@@ -95,8 +95,7 @@
     }
   ],
   "postchecks": [
-    "corel_inspect_document",
-    "corel_preview"
+    "corel_inspect_document"
   ],
   "limitations": [
     "Тень не оборачивает цель: StaticID, тип и геометрия сохраняются, эффект attaches к цели, рядом создаётся sibling-группа тени. Отчёт возвращает id_mappings {source_static_id, result_static_ids:[target, group, child]}; снятие kind none возвращает [target]. Используйте фактические ID из отчёта, а не предположения.",

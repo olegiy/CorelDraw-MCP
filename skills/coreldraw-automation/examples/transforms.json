@@ -53,8 +53,7 @@
     }
   ],
   "postchecks": [
-    "corel_inspect_document",
-    "corel_preview"
+    "corel_inspect_document"
   ],
   "limitations": [
     "Проверять result, error.applied и cleanup.completed; после частичного/unknown/timed_out не повторять автоматически."

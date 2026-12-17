@@ -81,6 +81,43 @@ test('worker errors use MCP isError and retain structured diagnostics', async t 
   assert.equal(unknown.status, 'unknown');
   assert.equal(unknown.error.code, 'EXECUTOR_LOST');
 });
+test('a fresh chat with neither job_id nor the original message is blocked and can recover the uncertain outcome for explicit review', async t => {
+  const runs = await mkdtemp(join(tmpdir(), 'corelmcp-new-chat-'));
+  const first = await connect({ runs, fixture: true });
+  t.after(() => first.close());
+  const original = await operation(first, 'corel_edit_text', {
+    request_id: 'lost-original-message', document_id: 'synthetic', page_index: 1, static_ids: [1001], action: 'set_text', text: 'lose executor',
+  });
+  assert.equal(original.status, 'unknown');
+  assert.equal(original.error.code, 'EXECUTOR_LOST');
+  // The caller of this new chat only knows the runs directory; it has no job number or old arguments.
+  const fresh = await connect({ runs, fixture: true });
+  t.after(() => fresh.close());
+  const edit = { document_id: 'synthetic', page_index: 1, static_ids: [1001], action: 'set_text', text: 'new edit' };
+  const blocked = await call(fresh, 'corel_edit_text', { request_id: 'brand-new-id', ...edit });
+  assert.equal(blocked.error.code, 'SAFETY_BARRIER');
+  const recoveredId = blocked.error.message.match(/req-[a-f0-9]{64}/)?.[0];
+  assert.equal(recoveredId, original.job_id);
+  const readOnly = await operation(fresh, 'corel_status', {});
+  assert.equal(readOnly.status, 'succeeded');
+  const recovered = await call(fresh, 'corel_get_job', { job_id: recoveredId });
+  assert.equal(recovered.status, 'unknown');
+  assert.equal(recovered.error.code, 'EXECUTOR_LOST');
+  assert.equal(recovered.document_id, 'synthetic');
+  assert.equal(recovered.page_index, 1);
+  const review = await operation(fresh, 'corel_acknowledge_outcome', {
+    request_id: 'explicit-review', job_id: recoveredId, note: 'Оператор проверил документ после потери исполнителя; состояние принято без повтора.',
+  });
+  assert.equal(review.status, 'succeeded');
+  assert.equal(review.result.original_outcome_preserved, true);
+  assert.equal(review.result.automatic_replay_allowed, false);
+  const preserved = await call(fresh, 'corel_get_job', { job_id: recoveredId });
+  assert.equal(preserved.status, 'unknown');
+  assert.equal(preserved.error.code, 'EXECUTOR_LOST');
+  assert.equal(preserved.resolution.kind, 'explicit_review');
+  const admitted = await operation(fresh, 'corel_edit_text', { request_id: 'after-explicit-review', ...edit });
+  assert.equal(admitted.status, 'succeeded');
+});
 test('completed preview includes an MCP PNG image only when requested', async t => {
   const session = await fixture(t);
   const report = await operation(session, 'corel_preview', { document_id: 'synthetic' });

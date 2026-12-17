@@ -50,8 +50,7 @@
     }
   ],
   "postchecks": [
-    "corel_inspect_document",
-    "corel_preview"
+    "corel_inspect_document"
   ],
   "limitations": [
     "Preflight ничего не исправляет и не гарантирует совместимость со станком. После явной правки повторить соответствующие проверки; unknown не означает passed."

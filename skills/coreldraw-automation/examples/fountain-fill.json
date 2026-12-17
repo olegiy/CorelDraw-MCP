@@ -79,8 +79,7 @@
     }
   ],
   "postchecks": [
-    "corel_inspect_document",
-    "corel_preview"
+    "corel_inspect_document"
   ],
   "limitations": [
     "Крайние стопы фиксированы позициями 0 и 100, промежуточные — 1–99 строго возрастают и уникальны; всего 2–16 стопов, промежуточные добавляются через Colors.Add в порядке позиций.",

@@ -82,7 +82,8 @@ async def test_transparency_is_a_mutation_with_postchecks_and_host_binding(typed
     operation = await typed_policy.prepare('corel_set_transparency', args, binding)
     assert operation.arguments['document_id'] == binding.document_id and operation.corel_request_id
     assert 'value' not in operation.arguments
-    assert operation.required_postchecks == ('corel_inspect_document', 'corel_preview')
+    assert operation.required_postchecks == ('corel_inspect_document',)
+    assert 'corel_preview' not in operation.required_postchecks
     assert (await typed_policy.classify(operation, binding)).decision == 'allow'
     changed = binding.model_copy(update={'document_id': 'fixture-a'})
     assert (await typed_policy.classify(operation, changed)).decision == 'deny'
@@ -96,13 +97,14 @@ async def test_drop_shadow_is_a_mutation_with_postchecks_and_kind_none_needs_no_
             'feather_type': 'outside', 'feather_edge': 'linear', 'merge_mode': 'multiply', 'fade': 30}
     operation = await typed_policy.prepare('corel_apply_drop_shadow', args, binding)
     assert operation.arguments['document_id'] == binding.document_id and operation.corel_request_id
-    assert operation.required_postchecks == ('corel_inspect_document', 'corel_preview')
+    assert operation.required_postchecks == ('corel_inspect_document',)
+    assert 'corel_preview' not in operation.required_postchecks
     assert (await typed_policy.classify(operation, binding)).decision == 'allow'
     changed = binding.model_copy(update={'document_id': 'fixture-a'})
     assert (await typed_policy.classify(operation, changed)).decision == 'deny'
     removal = await typed_policy.prepare('corel_apply_drop_shadow',
                                          {'page_index': 1, 'static_ids': [1001], 'kind': 'none'}, binding)
-    assert removal.required_postchecks == ('corel_inspect_document', 'corel_preview')
+    assert removal.required_postchecks == ('corel_inspect_document',)
     assert 'merge_mode' not in removal.arguments and 'type' not in removal.arguments
     assert (await typed_policy.classify(removal, binding)).decision == 'allow'
     assert args['fade'] == 30
@@ -113,7 +115,8 @@ async def test_union_schema_keeps_geometry_and_frozen_document_with_postchecks(t
     operation = await typed_policy.prepare('corel_transform_shapes', args, binding)
     assert operation.arguments['document_id'] == binding.document_id
     assert operation.arguments['page_index'] == 2 and operation.corel_request_id
-    assert operation.required_postchecks == ('corel_inspect_document', 'corel_preview')
+    assert operation.required_postchecks == ('corel_inspect_document',)
+    assert 'corel_preview' not in operation.required_postchecks
     actual = next(tool for tool in typed_catalog if tool.name == operation.tool).input_schema
     assert not list(Draft202012Validator(actual).iter_errors(operation.arguments))
     assert (await typed_policy.classify(operation, binding)).decision == 'allow'
@@ -129,7 +132,7 @@ async def test_read_only_and_layout_have_conservative_request_ids(typed_policy, 
         operation = await typed_policy.prepare(tool, args, binding)
         assert operation.corel_request_id is None and not operation.required_postchecks
     layout = await typed_policy.prepare('corel_layout_shapes', {'page_index': 1, 'static_ids': [1001]}, binding)
-    assert layout.corel_request_id and layout.required_postchecks == ('corel_inspect_document', 'corel_preview')
+    assert layout.corel_request_id and layout.required_postchecks == ('corel_inspect_document',)
     with pytest.raises(AgentError):
         await typed_policy.prepare('corel_layout_shapes', {'page_index': 1, 'static_ids': [1001], 'dry_run': False}, binding)
     with pytest.raises(AgentError):

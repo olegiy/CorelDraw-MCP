@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
-import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
-import { ArtifactStore, assertNoLinks, atomicJson, diagnosticSummary } from './artifacts.js';
+import { dirname, join, resolve } from 'node:path';
+import { ArtifactStore, assertNoLinks, assertOutside, atomicJson, diagnosticSummary } from './artifacts.js';
 import { JobManager } from './jobs.js';
 import { AutomationFailure, type Arguments, type Job } from './types.js';
 
@@ -45,12 +45,12 @@ export class LocalOperations {
         mkdirSync(destination, { recursive: true });
       }
       const path = args.path === undefined ? join(destination, `${job.job_id}.json`) : String(args.path);
-      const rel = relative(resolve(this.jobs.root), resolve(path));
-      if (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
-        throw new AutomationFailure(
-          'DIAGNOSTICS_PATH',
-          'Отчёт для передачи сохраните вне каталога служебных заданий.',
-        );
+      assertOutside(
+        this.jobs.root,
+        path,
+        'DIAGNOSTICS_PATH',
+        'Отчёт для передачи сохраните вне каталога служебных заданий.',
+      );
       const summary = diagnosticSummary(this.jobs.get(String(args.job_id)));
       atomicJson(path, summary, args.overwrite === true);
       job.artifacts.push(path);
@@ -72,6 +72,8 @@ export class LocalOperations {
           : {}),
       };
     }
+    if (tool === 'corel_acknowledge_outcome')
+      return this.jobs.acknowledgeOutcome(String(args.job_id), job.job_id, String(args.note));
     throw new AutomationFailure('UNKNOWN_TOOL', 'Неизвестная локальная операция.');
   }
 }

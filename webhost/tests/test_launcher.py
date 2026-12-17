@@ -39,12 +39,10 @@ def test_unknown_previous_owner_is_not_automatically_removed(tmp_path):
     assert path.read_text() == '{"phase":"spawn_pending"}'
 
 
-def test_elevated_start_is_refused_before_files_created(tmp_path, monkeypatch):
+def test_elevated_start_is_allowed_without_creating_files(tmp_path, monkeypatch):
     launcher = implementation('launcher')
     monkeypatch.setattr(launcher, 'is_elevated', lambda: True)
-    with pytest.raises(AgentError) as caught:
-        launcher.preflight(tmp_path)
-    assert caught.value.code == 'ELEVATION_DENIED'
+    launcher.preflight(tmp_path)
     assert not (tmp_path / 'runtime.json').exists()
 
 

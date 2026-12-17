@@ -49,8 +49,9 @@ SSE `/runs/{id}/events` использует `event:update`, `id:seq`, heartbeat
 
 `GET/PUT /profiles/{id}` и `GET /profiles` передают метаданные без credentials;
 ключ PUT принимается как секрет и сохраняется в vault. Профиль не содержит
-consent/capability flags; проверенный PNG автоматически включается в запрос
-вместе с контекстом. `POST /profiles/{id}/test` использует синтетический PNG и
+consent/capability flags; контекст автоматически включается в запрос, а
+проверенный PNG-превью прикладывается только после явной просьбы пользователя.
+`POST /profiles/{id}/test` использует синтетический PNG и
 native tool probe без CorelDRAW, документов и текстового fallback.
 `GET/PUT /workspace` задают `output_directory: str | None`, не allowlist.
 CDR открывается по прямому абсолютному Windows-пути; Save As/export заменяют
