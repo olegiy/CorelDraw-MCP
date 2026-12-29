@@ -1,9 +1,14 @@
 using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using System.Threading;
+using System.Threading.Tasks;
 using DrawingPoint = System.Drawing.Point;
 using DrawingRectangle = System.Drawing.Rectangle;
 
@@ -23,14 +28,37 @@ public partial class App : Application
     private nint previousForeground;
     private DrawingRectangle dragStart;
     private bool dragging;
+    private QueueCoordinator queue = null!;
+    private FileStream? queueLease;
+    private bool demoMode;
+    private bool adding;
+    private readonly CancellationTokenSource lifetime = new();
 
     protected override void OnStartup(StartupEventArgs args)
     {
         base.OnStartup(args);
-        preferences = DemoPreferences.Load();
+        demoMode = args.Args.Contains("--demo", StringComparer.Ordinal);
+        preferences = DemoPreferences.Load(demoMode);
+        if (!demoMode)
+        {
+            try
+            {
+                var store = new OrderStore();
+                queueLease = store.OpenWriterLease();
+                queue = new QueueCoordinator(new Intake(), store);
+                demo.Select(HubViewState.Idle);
+                demo.Pending.Clear();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show("Не удалось открыть очередь. Проверьте, не запущен ли уже Print Hub.", "Print Hub");
+                Shutdown(1);
+                return;
+            }
+        }
         controller = new DockController(preferences.Pinned);
-        widget = new WidgetWindow();
-        panel = new DockWindow(demo, preferences);
+        widget = new WidgetWindow { AllowDrop = !demoMode };
+        panel = new DockWindow(demo, preferences, demoMode);
         MainWindow = widget;
 
         hoverTimer = CreateTimer(350, () =>
@@ -76,6 +104,7 @@ public partial class App : Application
             ScheduleHide();
         };
         widget.OpenRequested += TogglePanel;
+        widget.FilesDropped += AddSources;
         widget.Moved += MoveWidget;
         widget.GripReleased += SnapWidget;
         panel.MouseEnter += (_, _) => leaveTimer.Stop();
@@ -88,7 +117,7 @@ public partial class App : Application
         panel.Deactivated += (_, _) =>
             Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
             {
-                if (!panel.IsActive && !panel.HasOpenStatePicker && !layout.Widget.Contains(Desktop.Cursor))
+                if (!adding && !panel.IsActive && !panel.HasOpenStatePicker && !layout.Widget.Contains(Desktop.Cursor))
                 {
                     controller.ClickOutside();
                     ApplyVisibility();
@@ -115,6 +144,9 @@ public partial class App : Application
             PlaceWindows();
             Render();
         };
+        panel.AddRequested += AddFromDialog;
+        panel.FilesDropped += AddSources;
+        panel.RemoveRequested += RemoveOrder;
         SystemEvents.DisplaySettingsChanged += DisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged += DesktopPreferenceChanged;
         PlaceWindows();
@@ -125,7 +157,10 @@ public partial class App : Application
             controller.Open();
             ApplyVisibility();
         }
-        queueTimer.Start();
+        if (demoMode)
+            queueTimer.Start();
+        else
+            _ = RefreshOrders();
     }
 
     protected override void OnExit(ExitEventArgs args)
@@ -135,6 +170,8 @@ public partial class App : Application
         queueTimer?.Stop();
         hoverTimer?.Stop();
         leaveTimer?.Stop();
+        lifetime.Cancel();
+        queueLease?.Dispose();
         preferences?.Save();
         base.OnExit(args);
     }
@@ -229,7 +266,7 @@ public partial class App : Application
     private void Render()
     {
         widget.Topmost = panel.Topmost = preferences.Topmost;
-        widget.Render(demo, preferences);
+        widget.Render(demo, preferences, demoMode);
         panel.Render(controller.IsPinned);
     }
 
@@ -262,5 +299,98 @@ public partial class App : Application
         preferences.HeightFraction = Math.Clamp((cursor.Y - work.Top - inset) / (double)Math.Max(1, work.Height - 2 * inset), 0, 1);
         preferences.Save();
         PlaceWindows();
+    }
+
+    private async void AddFromDialog()
+    {
+        if (adding)
+            return;
+        adding = true;
+        try
+        {
+            var choice = MessageBox.Show(panel, "Да: выбрать файлы. Нет: выбрать папки.", "Добавить источники", MessageBoxButton.YesNoCancel);
+            if (choice == MessageBoxResult.No)
+            {
+                var folders = new OpenFolderDialog { Title = "Выбрать папки заказов", Multiselect = true };
+                if (folders.ShowDialog(panel) == true)
+                    await PreviewSources(folders.FolderNames);
+                return;
+            }
+            if (choice != MessageBoxResult.Yes)
+                return;
+            var dialog = new OpenFileDialog
+            {
+                Title = "Добавить CDR в Print Hub",
+                Filter = "CorelDRAW и ярлыки (*.cdr;*.lnk)|*.cdr;*.lnk|Все файлы (*.*)|*.*",
+                Multiselect = true,
+                CheckFileExists = true,
+                DereferenceLinks = false,
+            };
+            if (dialog.ShowDialog(panel) == true)
+                await PreviewSources(dialog.FileNames);
+        }
+        finally { adding = false; }
+    }
+
+    private async void AddSources(string[] paths)
+    {
+        if (adding || demoMode)
+            return;
+        adding = true;
+        try { await PreviewSources(paths); }
+        finally { adding = false; }
+    }
+
+    private async Task PreviewSources(string[] paths)
+    {
+        if (paths.Length == 0)
+            return;
+        if (!panel.IsVisible)
+            TogglePanel();
+        try
+        {
+            var drafts = await queue.PreviewAsync(paths, lifetime.Token);
+            if (drafts.Length == 0 || lifetime.IsCancellationRequested)
+                return;
+
+            var preview = new IntakePreview(drafts) { Owner = panel };
+            if (preview.ShowDialog() != true)
+                return;
+            await queue.SaveAsync(preview.Selection, lifetime.Token);
+            await RefreshOrders();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            MessageBox.Show(panel, "Не удалось сохранить все черновики. Проверьте очередь и доступ к хранилищу.", "Print Hub");
+            await RefreshOrders();
+        }
+    }
+
+    private async Task RefreshOrders()
+    {
+        try { panel.ShowOrders(await queue.ListAsync(lifetime.Token)); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            MessageBox.Show("Не удалось прочитать очередь. Файлы черновиков не изменены.", "Print Hub");
+        }
+    }
+
+    private async void RemoveOrder(string orderId)
+    {
+        if (adding || MessageBox.Show(panel, "Удалить только черновик? Исходные файлы останутся на месте.",
+            "Print Hub", MessageBoxButton.OKCancel) != MessageBoxResult.OK)
+            return;
+        try
+        {
+            await queue.DeleteAsync(orderId, lifetime.Token);
+            await RefreshOrders();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(panel, "Не удалось удалить черновик.", "Print Hub");
+        }
     }
 }

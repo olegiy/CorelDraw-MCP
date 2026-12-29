@@ -13,10 +13,15 @@ public partial class WidgetWindow : Window
     internal event Action? OpenRequested;
     internal event Action<DrawingPoint>? Moved;
     internal event Action? GripReleased;
+    internal event Action<string[]>? FilesDropped;
     internal bool IsGripping { get; private set; }
     private DrawingPoint pointerStart;
     private readonly Brush glass;
     private readonly DispatcherTimer gripTimer;
+    private bool dropTarget;
+    private DemoOrders? lastOrders;
+    private DemoPreferences? lastPreferences;
+    private bool demoMode;
 
     public WidgetWindow()
     {
@@ -28,6 +33,44 @@ public partial class WidgetWindow : Window
     }
 
     private void ActivatePanel(object sender, RoutedEventArgs args) => OpenRequested?.Invoke();
+
+    private void HandleFilesDropped(object sender, DragEventArgs args)
+    {
+        SetDropTarget(false);
+        args.Effects = DragDropEffects.None;
+        args.Handled = true;
+        if (demoMode || !IsDropCenter(args) || (args.AllowedEffects & DragDropEffects.Copy) == 0 ||
+            args.Data.GetData(DataFormats.FileDrop, false) is not string[] paths)
+            return;
+        args.Effects = DragDropEffects.Copy;
+        Dispatcher.BeginInvoke(() => FilesDropped?.Invoke(paths));
+    }
+
+    private void ShowDropTarget(object sender, DragEventArgs args)
+    {
+        var accepted = !demoMode && IsDropCenter(args) && (args.AllowedEffects & DragDropEffects.Copy) != 0 &&
+            args.Data.GetDataPresent(DataFormats.FileDrop, false);
+        SetDropTarget(accepted);
+        args.Effects = accepted ? DragDropEffects.Copy : DragDropEffects.None;
+        args.Handled = true;
+    }
+
+    private bool IsDropCenter(DragEventArgs args)
+    {
+        var center = new Point(Launcher.ActualWidth / 2, Launcher.ActualHeight / 2);
+        return (args.GetPosition(Launcher) - center).Length <= center.X;
+    }
+
+    private void HideDropTarget(object sender, DragEventArgs args) => SetDropTarget(false);
+
+    private void SetDropTarget(bool active)
+    {
+        if (dropTarget == active)
+            return;
+        dropTarget = active;
+        if (lastOrders is not null && lastPreferences is not null)
+            Render(lastOrders, lastPreferences, demoMode);
+    }
 
     private void StartGrip(object sender, MouseButtonEventArgs args)
     {
@@ -50,9 +93,13 @@ public partial class WidgetWindow : Window
         Moved?.Invoke(new DrawingPoint(current.X - pointerStart.X, current.Y - pointerStart.Y));
     }
 
-    internal void Render(DemoOrders demo, DemoPreferences preferences)
+    internal void Render(DemoOrders demo, DemoPreferences preferences, bool isDemo)
     {
-        var state = demo.State;
+        lastOrders = demo;
+        lastPreferences = preferences;
+        demoMode = isDemo;
+        Launcher.AllowDrop = !isDemo;
+        var state = dropTarget ? HubViewState.Intake : demo.State;
         bool compact = preferences.Diameter == 44;
         var progress = Presentation.Progress(demo.Done, demo.Total);
         string amount = demo.Amount?.ToString("N0", CultureInfo.GetCultureInfo("ru-RU")) + " ₽";
@@ -121,7 +168,7 @@ public partial class WidgetWindow : Window
             HubViewState.Calculation => " · 14,25 м²",
             _ => ""
         };
-        Launcher.ToolTip = $"{DemoOrders.Labels[(int)state]}{detail} · Демо";
+        Launcher.ToolTip = $"{DemoOrders.Labels[(int)state]}{detail}{(isDemo ? " · Демо" : " · Локальная очередь")}";
         System.Windows.Automation.AutomationProperties.SetName(Launcher, $"Открыть панель · {Launcher.ToolTip}");
     }
 

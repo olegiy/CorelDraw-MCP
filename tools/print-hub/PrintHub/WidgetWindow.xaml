@@ -4,7 +4,7 @@
         Title="Print Hub · Шайба" Width="96" Height="96"
         WindowStyle="None" ResizeMode="NoResize" Background="Transparent"
         AllowsTransparency="True" ShowInTaskbar="False" ShowActivated="False"
-        WindowStartupLocation="Manual" UseLayoutRounding="True">
+        WindowStartupLocation="Manual" UseLayoutRounding="True" DragOver="ShowDropTarget" DragLeave="HideDropTarget">
     <Viewbox>
         <Grid Width="96" Height="96">
             <Ellipse Width="88" Height="88" Margin="0,3,0,0" Fill="#507184AF" IsHitTestVisible="False">
@@ -25,7 +25,7 @@
             <Path x:Name="Arc" StrokeThickness="3.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                   IsHitTestVisible="False" />
             <Button x:Name="Launcher" Width="71" Height="71" Click="ActivatePanel" Padding="0"
-                    AutomationProperties.Name="Открыть панель Print Hub">
+                    AllowDrop="True" Drop="HandleFilesDropped" AutomationProperties.Name="Открыть панель Print Hub">
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
                         <Grid>
