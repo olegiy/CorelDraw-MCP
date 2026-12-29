@@ -5,7 +5,7 @@ const positive = n => Number.isFinite(n) && n > 0;
 const count = n => Number.isSafeInteger(n) && n > 0;
 const named = s => typeof s === 'string' && s.trim().length > 0;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const materialKey = s => s?.trim().replace(/\s+/gu, ' ').toLowerCase().replaceAll('ё', 'е');
+export const materialKey = s => s?.trim().replace(/\s+/gu, ' ').toLowerCase().replaceAll('ё', 'е');
 
 // Признаки устанавливает агент по CDR. Одна лишь регулярность вне страницы недостаточна.
 function blockMethod(layout) {
