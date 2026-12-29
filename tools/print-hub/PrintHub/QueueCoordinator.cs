@@ -8,6 +8,8 @@ namespace PrintHub;
 
 public sealed class QueueCoordinator(Intake intake, OrderStore store)
 {
+    private readonly SemaphoreSlim queueAccess = new(1, 1);
+
     public Task<Draft[]> PreviewAsync(string[] paths, CancellationToken token = default) => intake.InspectAsync(paths, token);
 
     public async Task<IReadOnlyList<Draft>> AddAsync(string[] paths, CancellationToken token = default)
@@ -19,7 +21,8 @@ public sealed class QueueCoordinator(Intake intake, OrderStore store)
 
     public static Draft Group(IReadOnlyList<Draft> drafts) => new(drafts[0].OrderId,
         drafts.SelectMany(d => d.SourcePaths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-        drafts.Max(d => d.Status), drafts.SelectMany(d => d.Issues).Distinct().ToArray());
+        drafts.Max(d => d.Status), drafts.SelectMany(d => d.Issues).Distinct().ToArray(),
+        Folders: drafts.SelectMany(d => d.Folders ?? []).ToArray());
 
     public static Draft[] SplitFolders(IReadOnlyList<Draft> drafts) => drafts.SelectMany(draft =>
     {
@@ -38,6 +41,13 @@ public sealed class QueueCoordinator(Intake intake, OrderStore store)
 
     public async Task SaveAsync(IReadOnlyList<Draft> drafts, CancellationToken token = default)
     {
+        await queueAccess.WaitAsync(token).ConfigureAwait(false);
+        try { await SaveDraftsAsync(drafts, token).ConfigureAwait(false); }
+        finally { queueAccess.Release(); }
+    }
+
+    private async Task SaveDraftsAsync(IReadOnlyList<Draft> drafts, CancellationToken token)
+    {
         var start = DateTimeOffset.UtcNow;
         int position = 0;
         foreach (var draft in drafts)
@@ -53,23 +63,55 @@ public sealed class QueueCoordinator(Intake intake, OrderStore store)
                 draft.Status,
                 null,
                 draft.Issues.ToArray(),
-                [], start.AddTicks(position++));
+                [], start.AddTicks(position++), draft.Folders);
             await store.SaveAsync(order, token).ConfigureAwait(false);
         }
     }
 
-    public async Task<IReadOnlyList<QueueOrder>> ListAsync(CancellationToken token = default)
+    public async Task<IReadOnlyList<QueueOrder>> ListAsync(CancellationToken token = default) =>
+        (await ReadQueueAsync(token).ConfigureAwait(false)).Orders;
+
+    public async Task<QueueContents> ReadQueueAsync(CancellationToken token = default)
     {
-        var orders = await store.ListAsync(token).ConfigureAwait(false);
-        return await Task.Run(() => orders.Select(order =>
+        await queueAccess.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            token.ThrowIfCancellationRequested();
-            return (order.Status is DraftStatus.Ready or DraftStatus.Waiting) &&
-                order.Paths.Any(path => Intake.IsMissingLocalSource(path))
-                    ? order with { Status = DraftStatus.Unavailable, Questions = ["Исходный файл недоступен."] }
-                    : order;
-        }).ToArray(), token).ConfigureAwait(false);
+            var contents = await store.ReadQueueAsync(token).ConfigureAwait(false);
+            var orders = await Task.WhenAll(contents.Orders.Select(order =>
+                Task.Run(() => CheckOrderAsync(order, token), token))).ConfigureAwait(false);
+            return contents with
+            {
+                Orders = orders.Select(result => result.Order).ToArray(),
+                HasWaitingOrders = orders.Any(result => result.NeedsRecheck)
+            };
+        }
+        finally { queueAccess.Release(); }
     }
 
-    public Task DeleteAsync(string orderId, CancellationToken token = default) => store.DeleteAsync(orderId, token);
+    private async Task<(QueueOrder Order, bool NeedsRecheck)> CheckOrderAsync(QueueOrder order, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (order.Status == DraftStatus.Waiting)
+        {
+            var (status, issue) = await intake.RecheckWaitingAsync(order, token).ConfigureAwait(false);
+            if (status == DraftStatus.Ready)
+            {
+                var ready = order with { Status = status, Questions = [] };
+                await store.SaveAsync(ready, token).ConfigureAwait(false);
+                return (ready, false);
+            }
+            return (order with { Status = status, Questions = [issue!] }, true);
+        }
+
+        return order.Status == DraftStatus.Ready && order.Paths.Any(Intake.IsMissingLocalSource)
+            ? (order with { Status = DraftStatus.Unavailable, Questions = [Intake.SourceUnavailable] }, false)
+            : (order, false);
+    }
+
+    public async Task DeleteAsync(string orderId, CancellationToken token = default)
+    {
+        await queueAccess.WaitAsync(token).ConfigureAwait(false);
+        try { await store.DeleteAsync(orderId, token).ConfigureAwait(false); }
+        finally { queueAccess.Release(); }
+    }
 }

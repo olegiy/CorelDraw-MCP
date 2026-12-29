@@ -10,11 +10,19 @@ namespace PrintHub;
 
 public enum DraftStatus { Ready, Waiting, Unavailable, Unsupported }
 
+public sealed record FolderSnapshot(string Root, IReadOnlyList<string> Files);
+
 public sealed record Draft(string OrderId, IReadOnlyList<string> SourcePaths, DraftStatus Status,
-    IReadOnlyList<string> Issues, string? Sha256 = null, string? FolderRoot = null);
+    IReadOnlyList<string> Issues, string? Sha256 = null, string? FolderRoot = null,
+    IReadOnlyList<FolderSnapshot>? Folders = null);
 
 public sealed class Intake(TimeSpan? stabilityWindow = null)
 {
+    private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
+    internal const string SourceUnavailable = "Исходный файл недоступен.";
+    internal const string SourceChanging = "Файлы ещё изменяются. Проверка повторится.";
+    internal const string FolderChanged = "Состав папки изменился. Добавьте папку снова и проверьте список файлов.";
+
     public async Task<Draft[]> InspectAsync(string[] paths, CancellationToken token)
     {
         try
@@ -75,17 +83,66 @@ public sealed class Intake(TimeSpan? stabilityWindow = null)
             else
                 files = [path];
 
-            var before = files.Select(FileStamp).ToArray();
+            var before = ReadStamps(files, token);
             await Task.Delay(stabilityWindow ?? TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
-            var after = files.Select(FileStamp).ToArray();
-            var draft = before.SequenceEqual(after) ? NewDraft(files, DraftStatus.Ready) :
-                NewDraft(files, DraftStatus.Waiting, "Файл ещё изменяется; проверка не завершена.");
-            return draft with { FolderRoot = folder };
+            var current = folder is null ? files : FindCdrs(folder, token);
+            if (current.Length == 0)
+                return Report(DraftStatus.Unavailable, "В папке больше нет доступных CDR.");
+            var after = ReadStamps(current, token);
+            var draft = files.SequenceEqual(current, PathComparer) && before.SequenceEqual(after)
+                ? NewDraft(current, DraftStatus.Ready)
+                : NewDraft(current, DraftStatus.Waiting, SourceChanging);
+            return draft with { FolderRoot = folder, Folders = folder is null ? null : [new(folder, current)] };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return Report(DraftStatus.Unavailable, "Источник недоступен или не удалось прочитать его метаданные.");
         }
+    }
+
+    internal async Task<(DraftStatus Status, string? Issue)> RecheckWaitingAsync(QueueOrder order,
+        CancellationToken token)
+    {
+        try
+        {
+            if (order.Paths.Any(IsMissingLocalSource))
+                return (DraftStatus.Unavailable, SourceUnavailable);
+            if (!HasSameFolderContents(order.Folders, token))
+                return (DraftStatus.Waiting, FolderChanged);
+
+            var before = ReadStamps(order.Paths, token);
+            await Task.Delay(stabilityWindow ?? TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+
+            if (!HasSameFolderContents(order.Folders, token))
+                return (DraftStatus.Waiting, FolderChanged);
+            return before.SequenceEqual(ReadStamps(order.Paths, token))
+                ? (DraftStatus.Ready, null)
+                : (DraftStatus.Waiting, SourceChanging);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return (DraftStatus.Unavailable, SourceUnavailable);
+        }
+    }
+
+    private static bool HasSameFolderContents(IReadOnlyList<FolderSnapshot>? folders, CancellationToken token)
+    {
+        foreach (var folder in folders ?? [])
+        {
+            var root = folder.Root.Replace('/', '\\');
+            if (IsDevice(root) || IsUrl(root) || !Path.IsPathFullyQualified(root) || IsRemote(root) ||
+                !IsOrderFolder(root))
+                throw new IOException(SourceUnavailable);
+            if (!folder.Files.SequenceEqual(FindCdrs(root, token), PathComparer))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsOrderFolder(string path)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        return Path.GetPathRoot(full) != full && !HasReparsePoint(full) && Directory.Exists(full);
     }
 
     private static string[] FindCdrs(string root, CancellationToken token)
@@ -95,6 +152,8 @@ public sealed class Intake(TimeSpan? stabilityWindow = null)
         while (dirs.TryPop(out var directory))
         {
             token.ThrowIfCancellationRequested();
+            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException(SourceUnavailable);
             if (File.Exists(Path.Combine(directory, "Расчёт.json")) ||
                 File.Exists(Path.Combine(directory, "Сводный расчёт.xlsx")))
                 continue;
@@ -160,6 +219,15 @@ public sealed class Intake(TimeSpan? stabilityWindow = null)
             !name.StartsWith('~') && !name.StartsWith("Backup_of_", StringComparison.OrdinalIgnoreCase) &&
             !name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static (long Length, DateTime LastWrite)[] ReadStamps(IEnumerable<string> paths, CancellationToken token) =>
+        paths.Select(path =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (HasReparsePoint(path))
+                throw new IOException(SourceUnavailable);
+            return FileStamp(path);
+        }).ToArray();
 
     private static (long Length, DateTime LastWrite) FileStamp(string path)
     {

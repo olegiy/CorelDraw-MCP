@@ -32,6 +32,8 @@ public partial class App : Application
     private FileStream? queueLease;
     private bool demoMode;
     private bool adding;
+    private bool checkingWaitingOrders;
+    private bool hasWaitingOrders;
     private readonly CancellationTokenSource lifetime = new();
 
     protected override void OnStartup(StartupEventArgs args)
@@ -78,13 +80,23 @@ public partial class App : Application
                 widget.IsGripping || Mouse.Captured is not null);
             ApplyVisibility();
         });
-        queueTimer = CreateTimer(1500, () =>
+        queueTimer = CreateTimer(demoMode ? 1500 : 5000, async () =>
         {
-            if (!panel.IsEditing && !panel.SettingsOpen && demo.Auto)
+            if (demoMode)
             {
-                demo.Tick();
-                Render();
+                if (!panel.IsEditing && !panel.SettingsOpen && demo.Auto)
+                {
+                    demo.Tick();
+                    Render();
+                }
+                return;
             }
+
+            if (!hasWaitingOrders || adding || checkingWaitingOrders)
+                return;
+            checkingWaitingOrders = true;
+            try { await RefreshOrders(background: true); }
+            finally { checkingWaitingOrders = false; }
         });
 
         widget.SourceInitialized += (_, _) =>
@@ -157,9 +169,8 @@ public partial class App : Application
             controller.Open();
             ApplyVisibility();
         }
-        if (demoMode)
-            queueTimer.Start();
-        else
+        queueTimer.Start();
+        if (!demoMode)
             _ = RefreshOrders();
     }
 
@@ -367,13 +378,19 @@ public partial class App : Application
         }
     }
 
-    private async Task RefreshOrders()
+    private async Task RefreshOrders(bool background = false)
     {
-        try { panel.ShowOrders(await queue.ListAsync(lifetime.Token)); }
+        try
+        {
+            var contents = await queue.ReadQueueAsync(lifetime.Token);
+            hasWaitingOrders = contents.HasWaitingOrders;
+            panel.ShowOrders(contents);
+        }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            MessageBox.Show("Не удалось прочитать очередь. Файлы черновиков не изменены.", "Print Hub");
+            if (!background)
+                MessageBox.Show("Не удалось прочитать очередь.", "Print Hub");
         }
     }
 

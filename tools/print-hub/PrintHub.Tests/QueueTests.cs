@@ -172,6 +172,71 @@ public sealed class QueueTests
         Assert.Equal(source, Assert.Single(order.Paths));
     }
 
+    [Fact]
+    public async Task StableSourceMovesOutOfWaitingAfterRestart()
+    {
+        using var temp = new TempFolder();
+        var source = Path.Combine(temp.Path, "stable.cdr");
+        File.WriteAllText(source, "source");
+        var root = Path.Combine(temp.Path, "queue");
+        var store = new OrderStore(root);
+        var intake = new Intake(TimeSpan.Zero);
+        await new QueueCoordinator(intake, store).SaveAsync([
+            new Draft("waiting", [source], DraftStatus.Waiting, ["Файл ещё изменяется."])
+        ]);
+
+        var order = Assert.Single(await new QueueCoordinator(intake, new OrderStore(root)).ListAsync());
+        var saved = await store.LoadAsync(order.OrderId);
+
+        Assert.Equal(DraftStatus.Ready, order.Status);
+        Assert.Empty(order.Questions);
+        Assert.Equal([source], order.Paths);
+        Assert.Equal(DraftStatus.Ready, saved!.Status);
+    }
+
+    [Fact]
+    public async Task ChangedFolderCompositionRequiresReviewWithoutChangingSelectedFiles()
+    {
+        using var temp = new TempFolder();
+        var folder = Directory.CreateDirectory(Path.Combine(temp.Path, "incoming")).FullName;
+        var selected = Path.Combine(folder, "selected.cdr");
+        var excluded = Path.Combine(folder, "excluded.cdr");
+        File.WriteAllText(selected, "source");
+        File.WriteAllText(excluded, "excluded");
+        var store = new OrderStore(Path.Combine(temp.Path, "queue"));
+        var coordinator = new QueueCoordinator(new Intake(TimeSpan.Zero), store);
+        var preview = Assert.Single(await coordinator.PreviewAsync([folder]));
+        var other = Path.Combine(folder, "new.cdr");
+        File.WriteAllText(other, "new");
+        await coordinator.SaveAsync([preview with { SourcePaths = [selected], Status = DraftStatus.Waiting }]);
+
+        var order = Assert.Single(await coordinator.ListAsync());
+
+        Assert.Equal(DraftStatus.Waiting, order.Status);
+        Assert.Equal([selected], order.Paths);
+        Assert.Contains("Состав папки изменился", Assert.Single(order.Questions));
+        File.Delete(other);
+        order = Assert.Single(await coordinator.ListAsync());
+        Assert.Equal(DraftStatus.Ready, order.Status);
+        Assert.Equal([selected], order.Paths);
+    }
+
+    [Fact]
+    public async Task CorruptDraftDoesNotHideHealthyOrderAndIsPreserved()
+    {
+        using var temp = new TempFolder();
+        var store = new OrderStore(temp.Path);
+        await store.SaveAsync(NewOrder("healthy", revision: 1));
+        var malformed = Path.Combine(temp.Path, "malformed.json");
+        File.WriteAllText(malformed, "{");
+
+        var contents = await new QueueCoordinator(new Intake(TimeSpan.Zero), store).ReadQueueAsync();
+
+        Assert.Equal("healthy", Assert.Single(contents.Orders).OrderId);
+        Assert.Equal(["malformed.json"], contents.UnreadableDrafts);
+        Assert.Equal("{", File.ReadAllText(malformed));
+    }
+
     private static QueueOrder NewOrder(string id, int revision) => new(
         1, id, revision, ["C:\\orders\\job.cdr"], DraftStatus.Ready, null, [], []);
 

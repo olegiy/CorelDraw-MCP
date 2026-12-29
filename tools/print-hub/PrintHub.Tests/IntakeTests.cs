@@ -116,6 +116,22 @@ public sealed class IntakeTests
     }
 
     [Fact]
+    public async Task FolderReceivingNewFileIsNotMarkedReadyWithIncompleteMembership()
+    {
+        using var temp = new TempFolder();
+        var first = temp.Write("incoming\\first.cdr", "first");
+        var folder = Path.GetDirectoryName(first)!;
+        var inspection = new Intake(TimeSpan.FromSeconds(1)).InspectAsync([folder], CancellationToken.None);
+        await Task.Delay(200);
+        var second = temp.Write("incoming\\second.cdr", "second");
+
+        var draft = Assert.Single(await inspection);
+
+        Assert.Equal(DraftStatus.Waiting, draft.Status);
+        Assert.Equal([first, second], draft.SourcePaths);
+    }
+
+    [Fact]
     public async Task UnavailableNetworkPathIsKeptAsDraftInsteadOfBeingRead()
     {
         const string path = "\\\\print-server.invalid\\orders\\job.cdr";

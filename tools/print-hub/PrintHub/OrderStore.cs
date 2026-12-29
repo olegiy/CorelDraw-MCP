@@ -17,7 +17,11 @@ public sealed record QueueOrder(
     string? ActiveJobId,
     IReadOnlyList<string> Questions,
     IReadOnlyList<string> ResultRefs,
-    DateTimeOffset AddedAt = default);
+    DateTimeOffset AddedAt = default,
+    IReadOnlyList<FolderSnapshot>? Folders = null);
+
+public sealed record QueueContents(IReadOnlyList<QueueOrder> Orders, IReadOnlyList<string> UnreadableDrafts,
+    bool HasWaitingOrders = false);
 
 public sealed class OrderStore(string? root = null)
 {
@@ -60,23 +64,38 @@ public sealed class OrderStore(string? root = null)
         return await JsonSerializer.DeserializeAsync<QueueOrder>(stream, JsonOptions, token).ConfigureAwait(false);
     }
 
-    public async Task<IReadOnlyList<QueueOrder>> ListAsync(CancellationToken token = default)
+    public async Task<IReadOnlyList<QueueOrder>> ListAsync(CancellationToken token = default) =>
+        (await ReadQueueAsync(token).ConfigureAwait(false)).Orders;
+
+    public async Task<QueueContents> ReadQueueAsync(CancellationToken token = default)
     {
         if (!Directory.Exists(root))
-            return [];
+            return new([], []);
         var result = new List<QueueOrder>();
+        var unreadable = new List<string>();
         foreach (var path in Directory.EnumerateFiles(root, "*.json", SearchOption.TopDirectoryOnly))
         {
             token.ThrowIfCancellationRequested();
-            await using var stream = File.OpenRead(path);
-            var order = await JsonSerializer.DeserializeAsync<QueueOrder>(stream, JsonOptions, token).ConfigureAwait(false);
-            if (order is null || order.SchemaVersion != 1 || order.Paths is not { Count: > 0 } ||
-                order.Paths.Any(string.IsNullOrWhiteSpace) || order.Questions is null ||
-                !string.Equals(order.OrderId, Path.GetFileNameWithoutExtension(path), StringComparison.Ordinal))
-                throw new JsonException("Некорректный файл черновика.");
-            result.Add(order);
+            try
+            {
+                await using var stream = File.OpenRead(path);
+                var order = await JsonSerializer.DeserializeAsync<QueueOrder>(stream, JsonOptions, token).ConfigureAwait(false);
+                if (order is null || order.SchemaVersion != 1 || order.Paths is not { Count: > 0 } ||
+                    order.Paths.Any(string.IsNullOrWhiteSpace) || order.Questions is null ||
+                    order.ResultRefs is null || !Enum.IsDefined(order.Status) || !IsOrderId(order.OrderId) ||
+                    !string.Equals(order.OrderId, Path.GetFileNameWithoutExtension(path), StringComparison.Ordinal) ||
+                    order.Folders?.Any(folder => folder is null || string.IsNullOrWhiteSpace(folder.Root) ||
+                        folder.Files is not { Count: > 0 } || folder.Files.Any(string.IsNullOrWhiteSpace)) == true)
+                    throw new JsonException("Некорректный файл черновика.");
+                result.Add(order);
+            }
+            catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
+            {
+                unreadable.Add(Path.GetFileName(path));
+            }
         }
-        return result.OrderBy(x => x.AddedAt).ThenBy(x => x.OrderId, StringComparer.Ordinal).ToArray();
+        return new(result.OrderBy(x => x.AddedAt).ThenBy(x => x.OrderId, StringComparer.Ordinal).ToArray(),
+            unreadable.Order(StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
     public async Task DeleteAsync(string orderId, CancellationToken token = default)
@@ -93,9 +112,11 @@ public sealed class OrderStore(string? root = null)
 
     private string FilePath(string orderId)
     {
-        if (string.IsNullOrEmpty(orderId) || orderId.Length > 64 ||
-            orderId.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
+        if (!IsOrderId(orderId))
             throw new ArgumentException("Некорректный идентификатор заказа.", nameof(orderId));
         return Path.Combine(root, orderId + ".json");
     }
+
+    private static bool IsOrderId(string? orderId) =>
+        orderId is { Length: > 0 and <= 64 } && orderId.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
 }

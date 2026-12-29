@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -92,13 +91,16 @@ public partial class DockWindow : Window
 
     private sealed record OrderRow(QueueOrder Order, string Label);
 
-    internal void ShowOrders(IReadOnlyList<QueueOrder> orders)
+    internal void ShowOrders(QueueContents contents)
     {
         var selected = (RealQueue.SelectedItem as OrderRow)?.Order.OrderId;
-        var rows = orders.Select(order => new OrderRow(order, $"{SourceName(order.Paths[0])} · {order.Paths.Count} · {StatusLabel(order.Status)}")).ToArray();
+        var rows = contents.Orders.Select(order => new OrderRow(order, $"{SourceName(order.Paths[0])} · {order.Paths.Count} · {StatusLabel(order.Status)}")).ToArray();
         RealQueue.ItemsSource = rows;
         RealQueue.SelectedItem = rows.FirstOrDefault(row => row.Order.OrderId == selected) ?? rows.FirstOrDefault();
         PendingCount.Text = rows.Length.ToString(CultureInfo.InvariantCulture);
+        ModeLabel.Text = contents.UnreadableDrafts.Count == 0 ? "Локальная очередь · без анализа" :
+            $"Не удалось прочитать черновики: {contents.UnreadableDrafts.Count}";
+        ModeLabel.ToolTip = contents.UnreadableDrafts.Count == 0 ? null : string.Join("\n", contents.UnreadableDrafts);
         RenderOrder();
     }
 
