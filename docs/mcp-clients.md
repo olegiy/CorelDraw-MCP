@@ -6,7 +6,7 @@
 
 1. Установите [Node.js 24 x64](https://nodejs.org/en/download) с npm и [.NET SDK 10.0.404 x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Версия SDK закреплена в `global.json`. Нужен штатный Windows PowerShell 5.1 x64.
 2. Установите CorelDRAW 27 x64. Проверено на 27.2. Запустите приложение, завершите активацию и закройте диалоги. Установите шрифты макета из доступных вам лицензированных файлов.
-3. Скачайте исходники ветки [feat/tracedraw-cdr-analysis](https://github.com/olegiy/CorelDraw-MCP/tree/feat/tracedraw-cdr-analysis) через Code → Download ZIP или клонируйте репозиторий с этой веткой. Распакуйте их в постоянную папку, например `C:\Work\corel-mcp`. В ней должны быть `package.json`, `scripts` и `worker`. Скрипт скачает TraceDraw с GitHub. Если у вас есть отдельно подготовленный архив `corel-mcp-visual-clients.zip`, можно распаковать его и оставить вложенный ZIP TraceDraw как есть.
+3. Распакуйте **corel-mcp-visual-clients.zip** в новую постоянную папку, например `C:\Work\corel-mcp`. В ней должны быть `package.json`, `scripts` и `worker`. Вложенный ZIP TraceDraw оставьте как есть. Если используете Git-исходники без архива TraceDraw, скрипт скачает его с GitHub.
 4. В обычной командной строке Windows (cmd) откройте эту папку и выполните команды ниже. Исправьте путь, если выбрали другую папку.
 
 ```bat
