@@ -1,0 +1,10 @@
+{
+  "items": [
+    {"kind":"блок","width":1337,"height":149,"cut":"да"},
+    {"kind":"блок","width":661,"height":296,"cut":"да"}
+  ],
+  "assignment": [
+    {"kind":"наклейка","width":132,"height":22,"quantity":150,"cut":"да"},
+    {"kind":"наклейка","width":51,"height":48,"quantity":100,"cut":"да"}
+  ]
+}

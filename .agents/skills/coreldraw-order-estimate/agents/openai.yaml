@@ -1,0 +1,4 @@
+interface:
+  display_name: "Расчёт заказов CorelDRAW"
+  short_description: "Проверка площади, тиража и стоимости печати по CDR"
+  default_prompt: "Используй $coreldraw-order-estimate для пробного расчёта заказов по CDR без изменения файлов."
