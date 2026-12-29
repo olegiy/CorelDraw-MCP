@@ -14,7 +14,8 @@ import { AutomationFailure, type Arguments, type Job, type WorkerResult } from '
 const cli = fileURLToPath(new URL('../tools/tracedraw/bin/tracedraw-cli.exe', import.meta.url));
 const cliHash = 'b6f0fd8e6558cc34f8b31fe0846e7883b57253ce3a94ad634652f6ccfc86e59e';
 const maxInput = 256 * 1024 * 1024;
-const maxJson = 64 * 1024 * 1024;
+const maxModel = 256 * 1024 * 1024;
+const maxMetadata = 64 * 1024 * 1024;
 
 export async function verifiedTraceDrawCli() {
   assertNoLinks(cli);
@@ -69,24 +70,66 @@ async function convert(directory: string) {
     });
     const warnings: string[] = [];
     if (/CutContour/i.test(stderr))
-      warnings.push('TraceDraw пропустил CutContour. Цвет и замкнутость линии реза проверяйте в CorelDRAW.');
-    if (stderr.trim())
-      warnings.push('При чтении CDR есть предупреждения TraceDraw. Анализ может быть неполным.');
+      warnings.push('Предупреждение TraceDraw о CutContour. Цвет и замкнутость линии реза проверяйте в CorelDRAW.');
+    if (/bitmaps:.*sampling to/i.test(stderr))
+      warnings.push('TraceDraw уменьшил разрешение растров. Для расчёта используйте геометрию в миллиметрах.');
+    if (stderr.split(/\r?\n/).some(line => line.trim() && !/CutContour|bitmaps:.*sampling to/i.test(line)))
+      warnings.push('При чтении CDR есть дополнительные предупреждения TraceDraw. Анализ может быть неполным.');
     return warnings;
   } catch {
     throw new AutomationFailure('TRACEDRAW_FAILED', 'TraceDraw не смог прочитать CDR в пределах лимитов.');
   }
 }
 
-async function readModel(directory: string) {
+// TraceDraw 0.64.1 writes a compact trailing array of base64 blobs. Keep the
+// indices (shared pictures are significant), but avoid decoding huge strings
+// into the JS heap. Never remove an arbitrary field or truncate a text run.
+function compactBlobs(json: Buffer, withImage: boolean) {
+  const marker = Buffer.from(',"blobs":[');
+  const start = json.indexOf(marker);
+  if (start < 0 || start >= maxMetadata || json.at(-2) !== 93 || json.at(-1) !== 125) return json;
+  let read = start + marker.length, write = read;
+  while (json[read] === 34) {
+    const end = json.indexOf(34, read + 1);
+    if (end < 0 || (json[end + 1] !== 44 && json[end + 1] !== 93))
+      throw new AutomationFailure('CDR_MODEL_INVALID', 'Повреждён массив ресурсов TraceDraw.');
+    if (withImage && end - read - 1 <= 14 * 1024 * 1024) {
+      write += json.copy(json, write, read, end + 1);
+    } else {
+      json[write++] = 34;
+      json[write++] = 34;
+    }
+    read = end + 1;
+    if (json[read] !== 44) break;
+    json[write++] = json[read++]!;
+  }
+  if (read !== json.length - 2)
+    throw new AutomationFailure('CDR_MODEL_INVALID', 'Неверная структура массива ресурсов TraceDraw.');
+  write += json.copy(json, write, read);
+  return json.subarray(0, write);
+}
+
+function modelLimit() {
+  return new AutomationFailure('CDR_MODEL_LIMIT', 'Модель TraceDraw превышает 256 МиБ.');
+}
+
+export async function readModel(directory: string, withImage = false) {
   const path = join(directory, 'model.tdraw');
   assertNoLinks(path);
-  if ((await stat(path)).size > maxJson)
-    throw new AutomationFailure('CDR_MODEL_LIMIT', 'Модель TraceDraw превышает 64 МиБ.');
+  if ((await stat(path)).size > maxModel) throw modelLimit();
   const packed = await readFile(path);
-  const json = packed[0] === 31 && packed[1] === 139
-    ? await promisify(gunzip)(packed, { maxOutputLength: maxJson }) : packed;
-  return { data: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json)), bytes: json.length };
+  try {
+    const json = packed[0] === 31 && packed[1] === 139
+      ? await promisify(gunzip)(packed, { maxOutputLength: maxModel }) : packed;
+    const metadata = compactBlobs(json, withImage);
+    if (metadata.length > maxMetadata)
+      throw new AutomationFailure('CDR_MODEL_LIMIT', 'Описание объектов и запрошенные ресурсы превышают 64 МиБ.');
+    return { data: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(metadata)), bytes: json.length };
+  } catch (error) {
+    if (error instanceof AutomationFailure) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw modelLimit();
+    throw new AutomationFailure('CDR_MODEL_INVALID', 'Не удалось распаковать или прочитать модель TraceDraw.');
+  }
 }
 
 export async function analyzeCdr(job: Job, args: Arguments, progress: (stage: string) => void): Promise<WorkerResult> {
@@ -101,7 +144,7 @@ export async function analyzeCdr(job: Job, args: Arguments, progress: (stage: st
     progress('cdr_read');
     const warnings = await convert(directory);
     progress('cdr_filter');
-    const model = await readModel(directory);
+    const model = await readModel(directory, !!params.bitmap_ref);
     const { result, image } = projectCdr(model.data, params);
     const artifacts: string[] = [];
     let path: string | undefined;

@@ -1,6 +1,8 @@
 import * as z from 'zod';
 import { AutomationFailure } from './types.js';
 import type { analyzeCdrSchema } from './tools.js';
+import { compose, identity, pathView, rectBounds, union, type Box, type Matrix } from './cdr-geometry.js';
+import { VersionCheck } from './cdr-versions.js';
 
 type Selection = z.output<typeof analyzeCdrSchema>;
 const point = z.object({ x: z.number(), y: z.number() });
@@ -16,7 +18,7 @@ const span = z.object({
 });
 const shape = z.object({
   name: z.string().nullish(), visible: z.boolean(), locked: z.boolean(),
-  transform: z.array(z.number()).length(6), fill: color,
+  transform: z.tuple([z.number(), z.number(), z.number(), z.number(), z.number(), z.number()]), fill: color,
   stroke: z.object({ color, width: z.number() }).nullable(),
   kind: z.object({
     type: z.string().regex(/^[a-z_]{1,48}$/),
@@ -33,6 +35,7 @@ const layer = z.object({
 const document = z.object({
   format_version: z.literal(2),
   pages: z.array(z.object({
+    name: z.string().nullish(),
     size: z.object({ width: z.number().positive(), height: z.number().positive() }),
     layers: z.array(layer),
   })).min(1),
@@ -50,25 +53,6 @@ function bitmap(png: string | undefined, blobs: string[] | undefined) {
   if (bytes.length > 10 * 1024 * 1024 || !bytes.subarray(0, header.length).equals(header))
     throw new AutomationFailure('CDR_BITMAP_INVALID', 'Нужен встроенный PNG или JPEG размером до 10 МиБ.');
   return { bytes, extension: jpeg ? 'jpg' : 'png' };
-}
-
-// Control points give a conservative local box. This is not the ink extent in CorelDRAW.
-function pathView(path: unknown, closed: boolean | undefined) {
-  if (!Array.isArray(path)) return { closed };
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const command of path) {
-    if (command === 'ClosePath') continue;
-    const points = command?.CurveTo ?? command?.QuadTo ?? [command?.MoveTo ?? command?.LineTo];
-    if (!Array.isArray(points)) return { closed };
-    for (const p of points) {
-      if (!Number.isFinite(p?.x) || !Number.isFinite(p?.y)) return { closed };
-      x0 = Math.min(x0, p.x);
-      x1 = Math.max(x1, p.x);
-      y0 = Math.min(y0, p.y);
-      y1 = Math.max(y1, p.y);
-    }
-  }
-  return { closed, commands: path.length, control_bounds_mm: Number.isFinite(x0) ? { x0, y0, x1, y1 } : undefined };
 }
 
 function prefix(text: string, limit: number) {
@@ -99,18 +83,27 @@ export function projectCdr(input: unknown, args: Selection) {
     throw new AutomationFailure('CDR_PAGE_NOT_FOUND', 'Указанной страницы нет в файле.');
   const counts = new Map<string, number>();
   const items: object[] = [];
+  const versions = !args.page_index && !args.query && !args.layer_name && !args.object_type && !args.bitmap_ref
+    ? new VersionCheck() : undefined;
+  const pending: object[] = [];
   const query = args.query?.toLowerCase();
   let visited = 0, matched = 0, itemBytes = 0;
-  let full = false;
   let image: ReturnType<typeof bitmap> | undefined;
   function visit(raw: unknown, owner: z.output<typeof layer>, page: number | null,
-    visible: boolean, locked: boolean, parent: string | null, depth: number) {
+    visible: boolean, locked: boolean, parent: string | null, depth: number, matrix: Matrix): Box | undefined {
     if (++visited > 100000 || depth > 64)
       throw new AutomationFailure('CDR_TOO_COMPLEX', 'Превышен предел 100 000 объектов или 64 уровней вложенности.');
     const ref = 'td:' + visited;
     const object = shape.parse(raw);
     const kind = object.kind;
     const shown = visible && object.visible;
+    const world = compose(matrix, object.transform);
+    const path = kind.type === 'path' ? pathView(kind.path, kind.closed, world) : undefined;
+    let bounds = path?.bounds_mm ?? (kind.rect ? rectBounds(kind.rect, world, kind.type === 'ellipse') : undefined);
+    let row: { bounds_mm: Box | undefined } | undefined;
+    if (bounds && !Object.values(bounds).every(Number.isFinite)) bounds = undefined;
+    if (shown && page !== null) versions?.add({ layer: owner.name, type: kind.type, bounds,
+      png: kind.png, closed: kind.closed, printable: owner.printable, matrix: world });
     const matches = (shown || args.include_hidden)
       && (!args.page_index || page === args.page_index)
       && (!args.layer_name || owner.name === args.layer_name)
@@ -120,49 +113,67 @@ export function projectCdr(input: unknown, args: Selection) {
       counts.set(kind.type, (counts.get(kind.type) ?? 0) + 1);
       if (ref === args.bitmap_ref && kind.type === 'bitmap') image = bitmap(kind.png, doc.blobs);
       matched++;
-      if (args.detail !== 'summary' && matched > args.offset && !full) {
-        const row = {
+      if (args.detail !== 'summary' && matched > args.offset && pending.length < args.limit) {
+        const entry = {
           ref, parent, page_index: page, layer: prefix(owner.name, 256), type: kind.type,
           name: object.name ? prefix(object.name, 256) : undefined, visible: shown, printable: owner.printable,
           locked: locked || object.locked, transform: object.transform, local_rect_mm: kind.rect,
           fill: object.fill, stroke: object.stroke,
-          ...(kind.type === 'path' ? pathView(kind.path, kind.closed) : {}),
+          ...path,
+          bounds_mm: bounds,
           ...(kind.type === 'bitmap' ? { width_px: kind.width_px, height_px: kind.height_px } : {}),
           ...(kind.type === 'text' ? { local_origin_mm: kind.origin, align: kind.align,
             ...textView(kind.spans ?? [], args.detail) } : {}),
         };
-        const size = Buffer.byteLength(JSON.stringify(row));
-        if (size > 96 * 1024 && !items.length)
-          throw new AutomationFailure('CDR_OBJECT_LIMIT', 'Описание объекта слишком велико. Запросите detail=objects.');
-        if (itemBytes + size > 96 * 1024) full = true;
-        else {
-          items.push(row);
-          itemBytes += size;
-          full = items.length === args.limit;
-        }
+        pending.push(entry);
+        row = entry;
       }
     }
-    const child = (item: unknown) => visit(item, owner, page, shown, locked || object.locked, ref, depth + 1);
-    if (kind.type === 'group') kind.children?.forEach(child);
+    const child = (item: unknown) => visit(item, owner, page, shown, locked || object.locked, ref, depth + 1, world);
+    if (kind.type === 'group') {
+      let complete = true;
+      for (const item of kind.children ?? []) {
+        const box = child(item);
+        if (box) bounds = union(bounds, box);
+        else complete = false;
+      }
+      if (!complete) bounds = undefined;
+    }
     if (kind.type === 'clipframe') {
-      child(kind.frame);
+      bounds = child(kind.frame);
       kind.contents?.forEach(child);
     }
+    if (row) row.bounds_mm = bounds;
+    return shown ? bounds : undefined;
   }
   function walk(layers: z.output<typeof layer>[], index: number | null) {
     for (const owner of layers)
-      for (const item of owner.shapes) visit(item, owner, index, owner.visible, owner.locked, null, 0);
+      for (const item of owner.shapes) visit(item, owner, index, owner.visible, owner.locked, null, 0, identity);
+    if (index !== null) versions?.finishPage(index, doc.blobs?.length ?? 0);
   }
   walk(doc.master, null);
   doc.pages.forEach((page, index) => walk(page.layers, index + 1));
+  // Parents precede children in the response. Apply the byte budget only
+  // after the children's geometry has been folded into each container.
+  for (const row of pending) {
+    const size = Buffer.byteLength(JSON.stringify(row));
+    if (size > 96 * 1024 && !items.length)
+      throw new AutomationFailure('CDR_OBJECT_LIMIT', 'Описание объекта слишком велико. Запросите detail=objects.');
+    if (itemBytes + size > 96 * 1024) break;
+    items.push(row);
+    itemBytes += size;
+  }
   if (args.bitmap_ref && !image)
     throw new AutomationFailure('CDR_BITMAP_NOT_FOUND', 'В выборке нет изображения с этой ссылкой.');
   const pages = args.page_index ? [doc.pages[args.page_index - 1]!] : doc.pages.slice(0, 100);
   const next = args.offset + items.length;
   const result = {
     total_pages: doc.pages.length,
+    pages_truncated: !args.page_index && doc.pages.length > pages.length,
+    version_candidates: versions?.candidates(),
     pages: pages.map((p, index) => ({
       page_index: args.page_index ?? index + 1, width_mm: p.size.width, height_mm: p.size.height, layers: p.layers.length,
+      name: p.name ? prefix(p.name, 256) : null, name_truncated: (p.name?.length ?? 0) > 256,
     })),
     visited, matched, counts: Object.fromEntries(counts), items,
     next_offset: args.detail !== 'summary' && next < matched ? next : null,
