@@ -15,8 +15,8 @@ from .contracts import AgentError, PreparedOperation, RiskDecision, ToolDefiniti
 from .privacy import Privacy
 from .store import canonical, fingerprint
 
-POLICY_VERSION = 3
-GLOBAL_TOOLS = frozenset({'corel_status', 'corel_describe_api'})
+POLICY_VERSION = 4
+GLOBAL_TOOLS = frozenset({'corel_status', 'corel_describe_api', 'corel_analyze_cdr'})
 READ_ONLY = GLOBAL_TOOLS | frozenset({"corel_inspect_document", "corel_preview",
     'corel_measure_shapes', 'corel_inspect_curve', 'corel_find_text', 'corel_preflight'})
 NEW_DOCUMENT = frozenset({"corel_create_document", "corel_open_document"})
@@ -26,7 +26,7 @@ DRAWING_MUTATIONS = frozenset({
     'corel_manage_layers', 'corel_group_shapes', 'corel_boolean_shapes', 'corel_create_text',
     'corel_convert_to_curves', 'corel_create_curve', 'corel_edit_curve', 'corel_edit_text',
     'corel_align_shapes', 'corel_grid_duplicate', 'corel_layout_shapes', 'corel_import',
-    'corel_manage_pages', 'corel_powerclip',
+    'corel_manage_pages', 'corel_powerclip', 'corel_set_transparency', 'corel_apply_drop_shadow',
 })
 MVP_TOOLS = READ_ONLY | NEW_DOCUMENT | frozenset({
     "corel_save_document", "corel_export", "corel_close_document",
@@ -37,7 +37,7 @@ SYSTEM_FIELDS = frozenset({
 })
 EXPORT_ONLY = frozenset({"color_mode", "jpeg_compression", "tiff_compression", "use_document_profile", "transparent", "text_mode"})
 POSTCHECKS = {
-    **{tool: ("corel_inspect_document", "corel_preview") for tool in DRAWING_MUTATIONS},
+    **{tool: ("corel_inspect_document",) for tool in DRAWING_MUTATIONS},
     "corel_create_document": ("corel_inspect_document",),
     "corel_open_document": ("corel_inspect_document",),
     "corel_save_document": ("corel_inspect_document",),
@@ -176,7 +176,15 @@ class Policy:
                     continue
             elif name not in GLOBAL_TOOLS and not context.document_id:
                 continue
-            description = tool.description if name != "corel_export" else "Экспорт PNG/SVG/PDF по абсолютному пути; существующий файл заменяется автоматически."
+            if name == "corel_export":
+                description = "Экспорт PNG/SVG/PDF по абсолютному пути; существующий файл заменяется автоматически."
+            elif name == "corel_preview":
+                description = ("PNG-превью страницы или выделения. Рамка по frame_static_id требует page_index и target=page. "
+                    "Для сравнения передайте compare_job_id прежнего превью и тот же max_size. Только по явной просьбе пользователя: "
+                    "не вызывать автоматически после рисования, проверки, сохранения или экспорта. "
+                    "Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ.")
+            else:
+                description = tool.description
             result.append(ToolDefinition(name=name, description=description,
                 input_schema=self.input_schema(name, context), annotations=tool.annotations))
         return result
@@ -206,12 +214,34 @@ class Policy:
                 if key not in args and "default" in property_schema:
                     args[key] = deepcopy(property_schema["default"])
             file_digest = None
-            if tool == "corel_open_document":
+            if tool in {"corel_open_document", "corel_analyze_cdr"}:
+                from .assets import assert_no_links
+                analysis = tool == "corel_analyze_cdr"
+                if analysis or 'copy_to' in args:
+                    if not re.match(r'^[A-Za-z]:[\\/]', args['path']):
+                        raise AgentError('INPUT_NOT_LOCAL', 'Нужен CDR на локальном диске Windows.', 403)
+                    assert_no_links(Path(args['path']))
                 path = self.paths.path(args['path'])
                 if path.suffix.lower() != '.cdr' or not path.is_file():
-                    raise AgentError('FILE_UNAVAILABLE', 'Открытие требует существующего обычного CDR.', 403)
+                    raise AgentError('FILE_UNAVAILABLE', 'Нужен существующий обычный CDR.', 403)
                 args["path"] = str(path)
-                file_digest = self.paths.file_fingerprint(args["path"])
+                source = self.paths.input_fingerprint(args["path"])
+                if source is None or args.get('source_sha256', source[1]) != source[1]:
+                    raise AgentError('FILE_CHANGED', 'CDR изменился после анализа.')
+                file_digest = source[0]
+                if analysis:
+                    if 'bitmap_ref' in args and 'source_sha256' not in args:
+                        raise AgentError('ARGUMENTS_INVALID', 'Для изображения нужен source_sha256.', 422)
+                    args['source_sha256'] = source[1]
+                elif ('copy_to' in args) != ('source_sha256' in args):
+                    raise AgentError('ARGUMENTS_INVALID', 'Для копии укажите copy_to и source_sha256 вместе.', 422)
+                elif 'copy_to' in args:
+                    if not re.match(r'^[A-Za-z]:[\\/]', args['copy_to']):
+                        raise AgentError('INPUT_NOT_LOCAL', 'Для копии нужен локальный путь CDR.', 403)
+                    assert_no_links(Path(args['copy_to']))
+                    args['copy_to'] = self.paths.output(args['copy_to'], 'cdr')
+                    if Path(args['copy_to']).exists():
+                        raise AgentError('COPY_EXISTS', 'Для копии нужен новый путь CDR.', 409)
             if tool == 'corel_import':
                 from .assets import assert_no_links
                 value = args['path']
@@ -267,10 +297,15 @@ class Policy:
                 return decision("deny", "OPERATION_CHANGED: параметры изменились или политика несовместима.")
             if operation.scope_digest != self.scope_digest(current_state):
                 return decision("deny", "SCOPE_CHANGED: зафиксированный контекст изменился.")
-            if operation.tool in {'corel_open_document', 'corel_import'}:
-                if operation.tool == 'corel_import':
+            if operation.tool in {'corel_open_document', 'corel_import', 'corel_analyze_cdr'}:
+                if operation.tool != 'corel_open_document' or 'copy_to' in operation.arguments:
                     from .assets import assert_no_links
                     assert_no_links(Path(operation.arguments['path']))
+                    if 'copy_to' in operation.arguments:
+                        destination = Path(operation.arguments['copy_to'])
+                        assert_no_links(destination)
+                        if destination.exists():
+                            return decision('deny', 'COPY_EXISTS: путь копии уже занят.')
                 actual = self.paths.file_fingerprint(operation.arguments["path"])
                 if actual != operation.file_fingerprint:
                     return decision("deny", "FILE_CHANGED: файл изменился после подготовки операции.")

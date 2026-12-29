@@ -22,12 +22,15 @@ test('preview selection and bounded recursive inspection reach the executor with
   const forbidden = await s.client.callTool({ name: 'corel_describe_api', arguments: { kind: 'members', name: 'doc.Delete()' } });
   assert.equal(forbidden.isError, true);
 });
-test('an applied operation with failed cleanup retains success and exposes MCP error on poll and retry', async t => {
+test('an applied operation with failed cleanup is an unsafe unknown and exposes MCP error on poll and retry', async t => {
   const s = await fixture(t);
   const args = { request_id: 'cleanup-failure', document_id: 'fixture', page_index: 1, static_ids: [1001], action: 'set_text', text: 'cleanup fail' };
   const job = await operation(s, 'corel_edit_text', args);
-  assert.equal(job.status, 'succeeded');
+  assert.equal(job.status, 'unknown');
+  assert.equal(job.error.code, 'CLEANUP_INCOMPLETE');
+  assert.equal(job.error.applied, true);
   assert.equal(job.cleanup.completed, false);
+  assert(job.warnings.some(warning => warning.includes('небезопасный')));
   const response = await s.client.callTool({ name: 'corel_get_job', arguments: { job_id: job.job_id } });
   assert.equal(response.isError, true);
   const retry = await s.client.callTool({ name: 'corel_edit_text', arguments: args });

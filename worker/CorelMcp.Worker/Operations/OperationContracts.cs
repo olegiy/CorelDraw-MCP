@@ -13,15 +13,21 @@ internal interface IDeadlineArguments { int DeadlineSeconds { get; } }
 internal interface IDocumentArguments { string DocumentId { get; } }
 internal interface IRequestArguments { string RequestId { get; } }
 internal sealed record StatusArguments(int DeadlineSeconds = 600) : IDeadlineArguments;
+internal sealed record MacroParameters(int Count);
+internal sealed record RunMacroArguments(string RequestId, string DocumentId, int PageIndex, string MacroId,
+    int[] StaticIds, MacroParameters Parameters, int DeadlineSeconds = 600) : IRequestArguments, IDocumentArguments, IDeadlineArguments;
 internal sealed record CreateDocumentArguments(string RequestId, double WidthMm = 210, double HeightMm = 297, int DeadlineSeconds = 600) : IRequestArguments, IDeadlineArguments;
-internal sealed record OpenDocumentArguments(string RequestId, string Path, int DeadlineSeconds = 600) : IRequestArguments, IDeadlineArguments;
+internal sealed record OpenDocumentArguments(string RequestId, string Path, int DeadlineSeconds = 600,
+    string? SourceSha256 = null, string? CopyTo = null) : IRequestArguments, IDeadlineArguments;
 internal sealed record SaveDocumentArguments(string RequestId, string DocumentId, string? Path = null, int DeadlineSeconds = 600) : IRequestArguments, IDocumentArguments, IDeadlineArguments;
 internal sealed record CloseDocumentArguments(string RequestId, string DocumentId, bool DiscardChanges = false, int DeadlineSeconds = 600) : IRequestArguments, IDocumentArguments, IDeadlineArguments;
 internal sealed record InspectArguments(string DocumentId, int? PageIndex = null, int Offset = 0, int Limit = 100,
     bool Recursive = false, int MaxDepth = 8, int MaxVisited = 10000, bool IncludeText = false, int TextLimit = 1000,
     string? NameFilter = null, int[]? ShapeTypes = null, int[]? StaticIds = null, int DeadlineSeconds = 600) : IDocumentArguments, IDeadlineArguments;
+internal sealed record PreviewReference(string Sha256, double WidthMm, double HeightMm);
 internal sealed record PreviewArguments(string DocumentId, int? PageIndex = null, string? Target = null, string? Range = null,
-    int MaxSize = 1200, int DeadlineSeconds = 600) : IDocumentArguments, IDeadlineArguments
+    int MaxSize = 1200, int DeadlineSeconds = 600, int? FrameStaticId = null, string? CompareJobId = null,
+    PreviewReference? Reference = null) : IDocumentArguments, IDeadlineArguments
 {
     public string ResolveTarget() => Target ?? Range ?? "page";
 }
@@ -54,6 +60,7 @@ internal static class OperationContracts
             value = tool switch
             {
                 "corel_status" => Read<StatusArguments>(args),
+                "corel_run_macro" => Read<RunMacroArguments>(args),
                 "corel_create_document" => Read<CreateDocumentArguments>(args),
                 "corel_open_document" => Read<OpenDocumentArguments>(args),
                 "corel_save_document" => Read<SaveDocumentArguments>(args),
@@ -72,9 +79,27 @@ internal static class OperationContracts
         if (value is IDocumentArguments doc) Require(doc.DocumentId, 100, "document_id");
         switch (value)
         {
+            case RunMacroArguments macro:
+                Page(macro.PageIndex);
+                StaticIds(macro.StaticIds);
+                if (macro.MacroId != "duplicate_demo" || macro.StaticIds.Length != 1) Invalid("macro_id/static_ids");
+                Range(macro.Parameters.Count, 1, 1000, "parameters.count");
+                break;
             case CreateDocumentArguments create:
                 Dimension(create.WidthMm); Dimension(create.HeightMm); break;
-            case OpenDocumentArguments open: AbsolutePath(open.Path); break;
+            case OpenDocumentArguments open:
+                AbsolutePath(open.Path);
+                if (open.CopyTo is not null || open.SourceSha256 is not null)
+                {
+                    if (open.SourceSha256 is null || !Regex.IsMatch(open.SourceSha256, @"\A[0-9a-f]{64}\z"))
+                        Invalid("source_sha256");
+                    AbsolutePath(open.CopyTo ?? "");
+                    foreach (var path in new[] { open.Path, open.CopyTo! })
+                        if (!Regex.IsMatch(path, @"\A[A-Za-z]:[\\/]") || path.AsSpan(2).Contains(':')
+                            || !path.EndsWith(".cdr", StringComparison.OrdinalIgnoreCase))
+                            Invalid("path/copy_to");
+                }
+                break;
             case SaveDocumentArguments save when save.Path is not null: AbsolutePath(save.Path); break;
             case InspectArguments inspect:
                 Page(inspect.PageIndex); Range(inspect.Offset, 0, 10000000, "offset"); Range(inspect.Limit, 1, 500, "limit");
@@ -85,6 +110,14 @@ internal static class OperationContracts
                 break;
             case PreviewArguments preview:
                 Page(preview.PageIndex); Range(preview.MaxSize, 64, 2400, "max_size");
+                if (preview.FrameStaticId is int frame && (frame <= 0 || preview.PageIndex is null || preview.ResolveTarget() != "page"))
+                    Invalid("frame_static_id");
+                if ((preview.CompareJobId is null) != (preview.Reference is null)
+                    || (preview.CompareJobId is not null && !Guid.TryParseExact(preview.CompareJobId, "D", out _)))
+                    Invalid("compare_job_id");
+                if (preview.Reference is { } reference && (reference.Sha256 is null
+                    || !Regex.IsMatch(reference.Sha256, @"\A[0-9a-f]{64}\z") || !(reference.WidthMm > 0) || !(reference.HeightMm > 0)))
+                    Invalid("reference");
                 if ((preview.Target is not null && preview.Target is not ("page" or "selection"))
                     || (preview.Range is not null && preview.Range is not ("page" or "selection"))
                     || (preview.Target is not null && preview.Range is not null && preview.Target != preview.Range)) Invalid("target/range");

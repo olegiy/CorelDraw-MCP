@@ -15,7 +15,7 @@ def operation(run):
                              document_id="fixture", corel_request_id="web:fixture",
                              arguments={"document_id": "fixture", "page_index": 1, "static_ids": [1001],
                                          "action": "set_text", "text": "delay",
-                                         "request_id": "web:fixture"}, digest="0" * 64, policy_version=3)
+                                         "request_id": "web:fixture"}, digest="0" * 64, policy_version=4)
     return result.model_copy(update={'digest': Policy.operation_digest(result)})
 
 
@@ -113,6 +113,19 @@ async def test_failed_applied_operation_without_cleanup_sets_barrier(store):
         outcome="failed", report={"status": "failed"}, applied=True, cleanup=None))
     await store.recover()
     assert await store.get_barrier() is not None
+
+
+async def test_jobless_failed_operation_is_safe_for_legacy_barrier(store):
+    from corel_agent.contracts import OperationResult, SafetyBarrier
+    run = (await store.accept_run(command(), None)).snapshot
+    op = operation(run)
+    await store.record_operation(op)
+    await store.complete_operation(OperationResult(operation_id=op.operation_id, job_id=None,
+        outcome="failed", report={"error": {"code": "SAFETY_BARRIER"}}, applied=None, cleanup=None))
+    await store.set_barrier(SafetyBarrier(reason="CLEANUP_NOT_PROVEN", run_id=run.id,
+        operation_id=op.operation_id, job_id=None), status="halted")
+    proof = await store.readiness_proof()
+    assert proof["reason"] is None and proof["barrier"] is not None
 
 
 async def test_recovery_invalidates_old_worker_document_cache(store):

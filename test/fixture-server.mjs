@@ -10,7 +10,7 @@ const fixture = {
     progress('fixture_running');
     if (args.text === 'lose executor') throw new Error('Synthetic executor loss');
     if (args.text === 'delay') await delay(Math.min(10000, Number(process.env.CORELDRAW_MCP_TEST_DELAY_MS) || 1400));
-    if (args.text === 'fail') return { ok: false, error: { code: 'DRAWING_FAILED', stage: 'drawing', message: 'Synthetic failure', number: 123 } };
+    if (args.text === 'fail') return { ok: false, error: { code: 'DRAWING_FAILED', stage: 'drawing', message: 'Synthetic failure', number: 123, applied: false }, cleanup: { completed: true } };
     if (args.text === 'cleanup fail') return { ok: true, result: { applied: true }, cleanup: { completed: false, errors: [{ step: 'fixture', code: 'CLEANUP_FAILED', message: 'Не удалось восстановить настройку' }] } };
     if (job.tool === 'corel_preview') {
       const path = join(job.run_directory, 'preview.png');

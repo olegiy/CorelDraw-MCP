@@ -111,6 +111,47 @@ async def test_empty_and_never_dispatched_fault_can_be_cleared(runtime, store, e
     assert await store.get_barrier() is None and (await store.get_snapshot(old_id)).status == old_status
 
 
+async def test_failed_dispatch_without_job_id_is_not_an_admission_blocker(runtime, store):
+    await prime(runtime, store)
+    await drain(runtime)
+    run = (await store.accept_run(command(), None)).snapshot
+    op = operation(run)
+    await store.record_operation(op)
+    await store.mark_dispatching(op.operation_id)
+    report = {'tool': op.tool, 'request_id': op.corel_request_id, 'owner_pid': 123,
+              'status': 'failed', 'finished_at': utc_now(),
+              'cleanup': {'completed': True, 'errors': [], 'project_retained': False}}
+    await store.complete_operation(OperationResult(operation_id=op.operation_id, job_id=None,
+        outcome='failed', applied=False, cleanup=report['cleanup'], report=report))
+    await store.set_barrier(SafetyBarrier(reason='RUNTIME_INTERRUPTED', run_id=run.id,
+        operation_id=op.operation_id, job_id=None), status='halted')
+    new = await runtime.start(command(tool='corel_edit_text', document_id='fixture-b',
+        arguments=drawing_arguments('fixture')))
+    assert (await wait_run(store, new.id)).status == 'completed'
+    assert await store.get_barrier() is None
+
+
+async def test_failed_dispatch_without_job_id_but_applied_remains_blocked(runtime, store):
+    await prime(runtime, store)
+    await drain(runtime)
+    run = (await store.accept_run(command(), None)).snapshot
+    op = operation(run)
+    await store.record_operation(op)
+    await store.mark_dispatching(op.operation_id)
+    report = {'tool': op.tool, 'request_id': op.corel_request_id, 'owner_pid': 123,
+              'status': 'failed', 'finished_at': utc_now(),
+              'cleanup': {'completed': True, 'errors': [], 'project_retained': False}}
+    await store.complete_operation(OperationResult(operation_id=op.operation_id, job_id=None,
+        outcome='failed', applied=True, cleanup=report['cleanup'], report=report))
+    barrier = SafetyBarrier(reason='RUNTIME_INTERRUPTED', run_id=run.id,
+        operation_id=op.operation_id, job_id=None)
+    await store.set_barrier(barrier, status='halted')
+    with pytest.raises(AgentError):
+        await runtime.start(command(tool='corel_edit_text', document_id='fixture-b',
+            arguments=drawing_arguments('fixture')))
+    assert (await store.get_barrier()).id == barrier.id
+
+
 async def test_refresh_task_must_finish_before_readiness_release(runtime, store, monkeypatch):
     barrier, _, _ = await fault(runtime, store)
     manual = runtime._manual

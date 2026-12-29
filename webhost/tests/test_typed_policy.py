@@ -32,7 +32,7 @@ def test_typed_catalog_excludes_code_and_strips_host_fields_from_every_union_bra
     tools = {tool.name: tool for tool in typed_policy.catalog(binding)}
     assert {'corel_create_batch', 'corel_update_batch', 'corel_create_shapes', 'corel_edit_curve', 'corel_find_text', 'corel_preflight',
             'corel_import', 'corel_manage_pages', 'corel_layout_shapes', 'corel_describe_api',
-            'corel_measure_shapes'} <= tools.keys()
+            'corel_measure_shapes', 'corel_set_transparency', 'corel_apply_drop_shadow'} <= tools.keys()
     assert not {'corel_execute_vba', 'corel_build_vba', 'corel_prune_artifacts'} & tools.keys()
     for name, tool in tools.items():
         def check(schema):
@@ -44,6 +44,70 @@ def test_typed_catalog_excludes_code_and_strips_host_fields_from_every_union_bra
     schema = tools['corel_transform_shapes'].input_schema
     assert not list(Draft202012Validator(schema).iter_errors({
         'action': 'move', 'page_index': 2, 'static_ids': [1001], 'dx_mm': 5, 'dy_mm': 7}))
+    transparency = tools['corel_set_transparency'].input_schema
+    assert not list(Draft202012Validator(transparency).iter_errors({
+        'page_index': 1, 'static_ids': [1001], 'kind': 'uniform', 'value': 40,
+        'applied_to': 'fill', 'merge_mode': 'normal'}))
+    for invalid in [{'kind': 'gradient'}, {'kind': 'uniform', 'applied_to': 'both', 'merge_mode': 'normal'},
+                    {'kind': 'uniform', 'value': 101, 'applied_to': 'fill', 'merge_mode': 'normal'},
+                    {'kind': 'uniform', 'value': 40, 'applied_to': 'fill', 'merge_mode': 'xor'}]:
+        assert list(Draft202012Validator(transparency).iter_errors(
+            {**invalid, 'page_index': 1, 'static_ids': [1001]})), invalid
+    # kind none needs no envelope fields; the per-kind presence rules live in the zod refines and the worker,
+    # not in the generated JSON Schema (conditional requirements are checked by schema.parse, not jsonschema).
+    assert not list(Draft202012Validator(transparency).iter_errors({
+        'page_index': 1, 'static_ids': [1001], 'kind': 'none'}))
+    assert not list(Draft202012Validator(transparency).iter_errors({
+        'page_index': 1, 'static_ids': [1001], 'kind': 'none', 'merge_mode': 'behind'}))
+    drop_shadow = tools['corel_apply_drop_shadow'].input_schema
+    valid_shadow = {'page_index': 1, 'static_ids': [1001], 'kind': 'shadow', 'type': 'bottom', 'opacity': 80,
+                    'feather': 15, 'offset_x_mm': 3, 'offset_y_mm': -4,
+                    'color': {'model': 'rgb', 'r': 0, 'g': 0, 'b': 0},
+                    'feather_type': 'outside', 'feather_edge': 'linear', 'merge_mode': 'multiply', 'fade': 30}
+    assert not list(Draft202012Validator(drop_shadow).iter_errors(valid_shadow))
+    assert not list(Draft202012Validator(drop_shadow).iter_errors(
+        {'page_index': 1, 'static_ids': [1001], 'kind': 'none'}))
+    assert not list(Draft202012Validator(drop_shadow).iter_errors(
+        {'page_index': 1, 'static_ids': [1001], 'kind': 'none', 'merge_mode': 'behind'}))
+    for overrides in [{'kind': 'remove'}, {'type': 'middle'}, {'feather_type': 'gauss'},
+                      {'feather_edge': 'inverse-squared'}, {'merge_mode': 'xor'}, {'opacity': 101},
+                      {'feather': -1}, {'offset_x_mm': 1000.5}, {'fade': 101},
+                      {'color': {'model': 'rgb', 'r': 256, 'g': 0, 'b': 0}}]:
+        assert list(Draft202012Validator(drop_shadow).iter_errors({**valid_shadow, **overrides})), overrides
+
+
+async def test_transparency_is_a_mutation_with_postchecks_and_host_binding(typed_policy, binding):
+    args = {'page_index': 1, 'static_ids': [1001], 'kind': 'fountain', 'start': 0, 'end': 100, 'type': 'radial',
+            'center_offset_x_percent': 20, 'applied_to': 'outline', 'merge_mode': 'multiply', 'freeze': True}
+    operation = await typed_policy.prepare('corel_set_transparency', args, binding)
+    assert operation.arguments['document_id'] == binding.document_id and operation.corel_request_id
+    assert 'value' not in operation.arguments
+    assert operation.required_postchecks == ('corel_inspect_document',)
+    assert 'corel_preview' not in operation.required_postchecks
+    assert (await typed_policy.classify(operation, binding)).decision == 'allow'
+    changed = binding.model_copy(update={'document_id': 'fixture-a'})
+    assert (await typed_policy.classify(operation, changed)).decision == 'deny'
+    assert args == {'page_index': 1, 'static_ids': [1001], 'kind': 'fountain', 'start': 0, 'end': 100, 'type': 'radial',
+                    'center_offset_x_percent': 20, 'applied_to': 'outline', 'merge_mode': 'multiply', 'freeze': True}
+
+
+async def test_drop_shadow_is_a_mutation_with_postchecks_and_kind_none_needs_no_merge_mode(typed_policy, binding):
+    args = {'page_index': 1, 'static_ids': [1001], 'kind': 'shadow', 'type': 'bottom', 'opacity': 80, 'feather': 15,
+            'offset_x_mm': 3, 'offset_y_mm': -4, 'color': {'model': 'rgb', 'r': 0, 'g': 0, 'b': 0},
+            'feather_type': 'outside', 'feather_edge': 'linear', 'merge_mode': 'multiply', 'fade': 30}
+    operation = await typed_policy.prepare('corel_apply_drop_shadow', args, binding)
+    assert operation.arguments['document_id'] == binding.document_id and operation.corel_request_id
+    assert operation.required_postchecks == ('corel_inspect_document',)
+    assert 'corel_preview' not in operation.required_postchecks
+    assert (await typed_policy.classify(operation, binding)).decision == 'allow'
+    changed = binding.model_copy(update={'document_id': 'fixture-a'})
+    assert (await typed_policy.classify(operation, changed)).decision == 'deny'
+    removal = await typed_policy.prepare('corel_apply_drop_shadow',
+                                         {'page_index': 1, 'static_ids': [1001], 'kind': 'none'}, binding)
+    assert removal.required_postchecks == ('corel_inspect_document',)
+    assert 'merge_mode' not in removal.arguments and 'type' not in removal.arguments
+    assert (await typed_policy.classify(removal, binding)).decision == 'allow'
+    assert args['fade'] == 30
 
 
 async def test_union_schema_keeps_geometry_and_frozen_document_with_postchecks(typed_policy, typed_catalog, binding):
@@ -51,7 +115,8 @@ async def test_union_schema_keeps_geometry_and_frozen_document_with_postchecks(t
     operation = await typed_policy.prepare('corel_transform_shapes', args, binding)
     assert operation.arguments['document_id'] == binding.document_id
     assert operation.arguments['page_index'] == 2 and operation.corel_request_id
-    assert operation.required_postchecks == ('corel_inspect_document', 'corel_preview')
+    assert operation.required_postchecks == ('corel_inspect_document',)
+    assert 'corel_preview' not in operation.required_postchecks
     actual = next(tool for tool in typed_catalog if tool.name == operation.tool).input_schema
     assert not list(Draft202012Validator(actual).iter_errors(operation.arguments))
     assert (await typed_policy.classify(operation, binding)).decision == 'allow'
@@ -67,7 +132,7 @@ async def test_read_only_and_layout_have_conservative_request_ids(typed_policy, 
         operation = await typed_policy.prepare(tool, args, binding)
         assert operation.corel_request_id is None and not operation.required_postchecks
     layout = await typed_policy.prepare('corel_layout_shapes', {'page_index': 1, 'static_ids': [1001]}, binding)
-    assert layout.corel_request_id and layout.required_postchecks == ('corel_inspect_document', 'corel_preview')
+    assert layout.corel_request_id and layout.required_postchecks == ('corel_inspect_document',)
     with pytest.raises(AgentError):
         await typed_policy.prepare('corel_layout_shapes', {'page_index': 1, 'static_ids': [1001], 'dry_run': False}, binding)
     with pytest.raises(AgentError):
@@ -88,6 +153,27 @@ async def test_import_hash_size_and_identity_are_bound_by_host_and_rechecked(typ
         with pytest.raises(AgentError) as caught:
             await typed_policy.prepare('corel_import', {**args, field: value}, binding)
         assert caught.value.code == 'BINDING_OVERRIDE'
+
+
+async def test_disk_analysis_and_verified_copy_respect_file_identity(typed_policy, binding, tmp_path):
+    source = tmp_path / 'пример.cdr'
+    source.write_bytes(b'fixture')
+    destination = tmp_path / 'копия.cdr'
+    context = binding.model_copy(update={'document_id': None, 'new_document': True})
+    args = {'path': str(source)}
+    analysis = await typed_policy.prepare('corel_analyze_cdr', args, context)
+    assert analysis.corel_request_id is None and not analysis.required_postchecks
+    assert 'document_id' not in analysis.arguments
+    assert analysis.arguments['source_sha256'] == hashlib.sha256(source.read_bytes()).hexdigest()
+    copy = {**args, 'source_sha256': analysis.arguments['source_sha256'], 'copy_to': str(destination)}
+    op = await typed_policy.prepare('corel_open_document', copy, context)
+    assert (await typed_policy.classify(op, context)).decision == 'allow'
+    destination.touch()
+    assert (await typed_policy.classify(op, context)).decision == 'deny'
+    source.write_bytes(b'changed')
+    assert (await typed_policy.classify(analysis, context)).decision == 'deny'
+    with pytest.raises(AgentError, match='CDR'):
+        await typed_policy.prepare('corel_open_document', copy, context)
 
 
 async def test_old_prepared_code_is_readable_but_denied_even_with_current_digest(typed_policy, binding):

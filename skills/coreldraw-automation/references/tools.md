@@ -1,15 +1,14 @@
 # Инструменты MCP и отчёты заданий
 
-Сервер возвращает `job_id` сразу после принятия вызова. Для результата вызывайте `corel_get_job(job_id, wait_seconds=20)`. Опрос читает сохранённый отчёт и не обращается к CorelDRAW. `include_preview=true` прикрепляет готовый PNG только для задания `corel_preview`. Для preview допустимы `target=page|selection` (псевдоним `range` сохраняется для совместимости); в режиме selection выделение должно быть непустым.
+Сервер возвращает `job_id` сразу после принятия вызова. Для результата вызывайте `corel_get_job(job_id, wait_seconds=20)`. Опрос читает сохранённый отчёт и не обращается к CorelDRAW. `include_preview=true` прикрепляет готовый PNG только для задания `corel_preview`. Для preview допустимы `target=page|selection` (псевдоним `range` сохраняется для совместимости); в режиме selection выделение должно быть непустым. `corel_preview` создаёт превью только по явной просьбе пользователя; не вызывайте его автоматически после рисования или проверки. Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ.
 
-Сервер публикует 39 инструментов. Единственный backend — C# STA; произвольный код не исполняется, runtime fallback отсутствует.
+Сервер публикует 45 инструментов. За COM отвечает C# STA. Для чтения CDR с диска можно отдельно подготовить TraceDraw CLI 0.64.1.
 Инструменты доступны без разрешительного config и подтверждений.
 Старый `%LOCALAPPDATA%\CorelDrawMcp\config.json` не читается, не изменяется и
 не удаляется; прежний `tool_policy` остаётся только историческими данными.
 Подсказки `readOnlyHint`/`destructiveHint` описывают инструмент, не разрешают
 или запрещают его. Внешний MCP-клиент может иметь свои подтверждения.
-Прямые абсолютные пути не требуют регистрации/allowlist. В панели контекст
-и проверенный PNG передаются выбранному provider автоматически; API-ключи
+Прямые абсолютные пути не требуют регистрации/allowlist. В панели контекст автоматически передаётся выбранному provider; PNG-превью создаётся и прикладывается только по явной просьбе пользователя; API-ключи
 не помещаются в paths, сообщения или журналы.
 
 ## Инструменты
@@ -35,24 +34,30 @@
 | `corel_boolean_shapes` | Weld/trim/intersect двух фигур с явными keep_left/keep_right. Trim: LEFT вырезает RIGHT. Возвращает фактические ID через job_id. |
 | `corel_group_shapes` | Сгруппировать фигуры одного слоя или разгруппировать ровно одну группу на один уровень. Возвращает job_id. |
 | `corel_manage_layers` | Создать, переименовать слой, изменить его флаги или перенести точные фигуры. Существующий слой задаётся opaque layer_id. Возвращает job_id. |
-| `corel_style_shapes` | Задать явную заливку и/или обводку точных StaticID. Цвет RGB/CMYK, ширина в мм; отсутствующие свойства сохраняются. Возвращает job_id. |
+| `corel_style_shapes` | Задать явную заливку (none, uniform или fountain 2–16 стопов: linear/radial/conical/square) и/или обводку точных StaticID. Цвет RGB/CMYK, ширина в мм; отсутствующие свойства сохраняются. Возвращает job_id. |
+| `corel_set_transparency` | Задать прозрачность точных StaticID: uniform 0–100, fountain start/end с типом linear/radial/conical/square или снять через kind none. applied_to заливка/обводка/оба, merge_mode normal/multiply/screen/overlay/behind, freeze после применения; StaticID не меняются. Возвращает job_id. |
+| `corel_apply_drop_shadow` | Наложить нативную тень на точные одиночные векторные фигуры или текст: flat/bottom/top/left/right, opacity 0–100, feather 0–100, смещения в мм, цвет RGB/CMYK, feather_type/feather_edge, merge_mode, fade только не для flat; либо снять тень kind none. Группы, bitmap, PowerClip и существующие эффекты отклоняются до мутации. StaticID цели сохраняется, появляется группа тени с новыми ID — отчёт возвращает id_mappings и created/deleted. Возвращает job_id. |
 | `corel_duplicate_shapes` | Дублировать точные StaticID с заданным шагом в мм, сохраняя исходники. До 1000 новых фигур с учётом групп. Возвращает job_id. |
 | `corel_transform_shapes` | Переместить, масштабировать, повернуть или отразить точные StaticID. Явный anchor в мм; scale только положительный. Возвращает job_id. |
 | `corel_create_shapes` | Создать до 100 прямоугольников, эллипсов или линий на точном слое. Координаты в мм от нижнего левого угла страницы. Возвращает job_id. |
 | `corel_status` | Состояние CorelDRAW 27, VBA, executor и точные `document_id`; `vba.temporary_projects` содержит `complete`, `idle`, `gms` (имя/путь временных проектов) и `vbe_names` для отдельного подтверждения выгрузки retained GMS в панели. Ничего не выгружает; `deadline_seconds` по умолчанию 600. |
+| `corel_list_macros` | Локальный каталог фиксированных макросов. `configured` означает, что указан тестовый артефакт. Его целостность проверяется при запуске. |
+| `corel_run_macro` | `duplicate_demo` создаёт от 1 до 1000 копий одной фигуры верхнего уровня. Требуется проверенный тестовый GMS. Отчёт возвращает ID копий по фактическому состоянию страницы. |
 | `corel_inspect_document` | `document_id`; страница, `offset`/`limit` до 500, `recursive`, `max_depth` 1–32, `max_visited`, фильтры имени/типа/`static_ids`, `include_text`, `text_limit`. Возвращает DFS-объекты с `parent_static_id`, bounds в мм, rotation, appearance, reference point, выделение и причины усечения. |
 | `corel_create_document` | `request_id`, размеры `width_mm`/`height_mm` (по умолчанию 210×297), новый `document_id`. |
-| `corel_open_document` | `request_id`, абсолютный путь к `.cdr`; уже открытый файл возвращает его текущий ID. |
+| `corel_analyze_cdr` | Локальный `path`, режим `detail`, фильтры `query`, `page_index`, `layer_name`, `object_type`, `include_hidden`, порции `offset` и `limit`. Изображение требует `bitmap_ref` и `source_sha256`, затем `corel_get_job(include_preview=true)`. |
+| `corel_open_document` | `request_id`, абсолютный путь `path` к `.cdr`. Для новой копии добавьте `copy_to` и `source_sha256` вместе. Без этой пары уже открытый файл возвращает текущий ID. |
 | `corel_save_document` | `request_id`, `document_id`, необязательный абсолютный `path`; существующее назначение заменяется автоматически. |
 | `corel_close_document` | `request_id`, `document_id`, `discard_changes=false`; закрывает документ, приложение не закрывает. |
 | `corel_export` | `request_id`, `document_id`, путь, `format`: `png`, `pdf`, `svg`, `jpg`, `tiff`, `ai`, `eps`, `dxf`, `plt`; `range=page|selection|document`. Документ целиком доступен только для PDF, выделение — кроме PDF. JPG допускает RGB/CMYK и сжатие 0–100; TIFF — RGB/CMYK, `lzw|none`, `transparent` и профиль документа; AI/EPS — `text_mode=preserve|curves`. PNG ограничен 40 МП. |
-| `corel_preview` | `document_id`, `range=page|selection`, `max_size` 64–2400 (по умолчанию 1200); PNG сохраняется в каталоге задания. |
+| `corel_preview` | `document_id`, `target=page` или `selection`, `max_size` 64–2400. Для рамки задайте `frame_static_id` и `page_index`. Для сравнения — `compare_job_id` предыдущего превью. PNG и карта отличий сохраняются в каталоге задания. Только по явной просьбе пользователя. |
 | `corel_describe_api` | `kind=types|members|enum`, для `members`/`enum` — имя, `filter`, `offset`, `limit` до 200; отражение IDispatch/ITypeInfo API 27 без выражений, вызовов и getter-цепочек. |
 | `corel_measure_shapes` | `document_id`, текущая или заданная страница, `static_ids` либо проверенное выделение, `tolerance_mm` 0.001–1 (по умолчанию 0.01). Возвращает размеры объектов, aggregate minimum-area rectangle и `dimension_error_mm ≤ 2*tolerance_mm`. |
 | `corel_add_note` | Локальная запись `lesson|limitation|idea`, `text` до 4000 символов, необязательно `job_id`. Запись помечена `verified=false`, не исполняется и не изменяет скилл. |
 | `corel_export_diagnostics` | `request_id`, `job_id`, необязательный внешний абсолютный `path`, `overwrite=false`; без path уникальный файл в соседнем с runs каталоге diagnostics. Атомарный отчёт с разрешённым списком версий, времён, статусов, applied, кодов cleanup и `diagnostic_id`. Пользовательские пути, код, текст, request ID, raw errors, result и имена исключены. |
 | `corel_list_artifacts` | Локальный список заданий: `bytes`, возраст, `protected`, причины защиты, `prune_token`, `details_pruned`. COM не вызывается. |
 | `corel_prune_artifacts` | `request_id`, массив `{job_id, prune_token}` до 100 элементов. Удаляет только подтверждённые внутренние артефакты; результат каждого кандидата отдельный. |
+| `corel_acknowledge_outcome` | Локально после проверки состояния документа: `request_id`, `job_id`, `note` (3–2000 символов). Явно разбирает unknown/частичный/failed без `applied=false` и снимает запрет новых правок. Сохраняет исход и отчёт, не повторяет операцию. |
 | `corel_get_job` | `job_id`, `wait_seconds` до 20, `log_lines` 0–200, `include_preview`; читает отчёт без COM. |
 | `corel_guide` | Локальная справка `skill|tools|vba|api|recipes|pitfalls|install`, `offset`/`limit`; COM не вызывается. Те же тексты доступны как `coreldraw://guide/<topic>`. |
 
@@ -64,7 +69,9 @@
 
 Каждый отчёт содержит `run_directory`, `report_path`, `log_path`, `artifacts`, `warnings`, `stage`, `error`, `cleanup` и версии. `compiler_location` и прежние VBA metadata читаются только как исторические данные; новые операции их не создают.
 
-## Артефакты и диагностика
+## Артефакты, диагностика и запрет новой правки
+
+До регистрации изменяющего вызова сервер сверяет все сохранённые отчёты в каталоге runs. Пока есть `running`/`timed_out` без завершения, `unknown`, `failed` без подтверждённого `error.applied=false`, `result.partial=true` или `cleanup.completed=false`, новая изменяющая операция отклоняется с `SAFETY_BARRIER` и перечислением job_id. Новый `request_id`, перезапуск сервера или новая переписка запрет не снимают. Чтение отчётов, `readOnly`-инструменты и локальные диагностические операции доступны. После фактической проверки состояния документа явный разбор фиксирует `corel_acknowledge_outcome`; исход задания, ошибка и отчёт остаются неизменными, автоматический повтор запрещён. В отчёте также сохраняются минимальные метаданные восстановления: команда, `request_id`, сессия, `document_id`/`page_id`/`page_index`, fingerprint, время и состояние — без текста и содержимого макета.
 
 Внутренние задания находятся в `%LOCALAPPDATA%\CorelDrawMcp\runs` либо в каталоге `CORELDRAW_MCP_RUNS`. Внешние CDR, экспорты и путь диагностики не удаляются очисткой. `corel_list_artifacts` вычисляет SHA-256 fingerprint каталога и выдаёт `prune_token`; перед удалением токен проверяется повторно. Изменившийся файл даёт `ARTIFACTS_CHANGED`.
 
@@ -146,26 +153,32 @@ placements/unplaced/layout_revision, сохраняя исходник. Apply т
   "corel_create_shapes": "Создать до 100 прямоугольников, эллипсов или линий на точном слое. Координаты в мм от нижнего левого угла страницы. Возвращает job_id.",
   "corel_transform_shapes": "Переместить, масштабировать, повернуть или отразить точные StaticID. Явный anchor в мм; scale только положительный. Возвращает job_id.",
   "corel_duplicate_shapes": "Дублировать точные StaticID с заданным шагом в мм, сохраняя исходники. До 1000 новых фигур с учётом групп. Возвращает job_id.",
-  "corel_style_shapes": "Задать явную заливку и/или обводку точных StaticID. Цвет RGB/CMYK, ширина в мм; отсутствующие свойства сохраняются. Возвращает job_id.",
+  "corel_style_shapes": "Задать явную заливку (none, uniform или fountain 2–16 стопов: linear/radial/conical/square) и/или обводку точных StaticID. Цвет RGB/CMYK, ширина в мм; отсутствующие свойства сохраняются. Возвращает job_id.",
+  "corel_set_transparency": "Задать прозрачность точных StaticID: uniform 0–100, fountain start/end с типом linear/radial/conical/square или снять через kind none. applied_to заливка/обводка/оба, merge_mode normal/multiply/screen/overlay/behind, freeze после применения; StaticID не меняются. Возвращает job_id.",
+  "corel_apply_drop_shadow": "Наложить нативную тень на точные одиночные векторные фигуры или текст: flat/bottom/top/left/right, opacity 0–100, feather 0–100, смещения в мм, цвет RGB/CMYK, feather_type/feather_edge, merge_mode, fade только не для flat; либо снять тень kind none. Группы, bitmap, PowerClip и существующие эффекты отклоняются до мутации. StaticID цели сохраняется, появляется группа тени с новыми ID — отчёт возвращает id_mappings и created/deleted. Возвращает job_id.",
   "corel_manage_layers": "Создать, переименовать слой, изменить его флаги или перенести точные фигуры. Существующий слой задаётся opaque layer_id. Возвращает job_id.",
   "corel_group_shapes": "Сгруппировать фигуры одного слоя или разгруппировать ровно одну группу на один уровень. Возвращает job_id.",
   "corel_boolean_shapes": "Weld/trim/intersect двух фигур с явными keep_left/keep_right. Trim: LEFT вырезает RIGHT. Возвращает фактические ID через job_id.",
   "corel_create_text": "Создать artistic или paragraph текст с явным установленным шрифтом. BMP Unicode; неподдерживаемые символы отклоняются до мутации. Возвращает job_id.",
   "corel_convert_to_curves": "Преобразовать точные поддержанные фигуры или текст в кривые после проверки всех целей. Bitmap и эффекты не поддерживаются. Возвращает job_id.",
   "corel_status": "Подключиться к CorelDRAW 27: версия, состояние приложения и точные ID документов. Возвращает job_id.",
+  "corel_list_macros": "Показать доступность зарегистрированного тестового VBA-макроса.",
+  "corel_run_macro": "Запустить проверенный VBA-макрос duplicate_demo для одной фигуры. Возвращает job_id.",
   "corel_inspect_document": "Ограниченная инспекция страницы и групп: StaticID, родитель, габариты, оформление, выделение. Текст только include_text=true. Возвращает job_id.",
   "corel_create_document": "Создать несохранённый документ в миллиметрах и вернуть document_id через задание.",
-  "corel_open_document": "Открыть CDR и получить document_id. Возвращает job_id.",
+  "corel_analyze_cdr": "Прочитать CDR с диска через TraceDraw без COM. summary — сводка, objects — объекты и текст, spans — оформление фрагментов. Фильтры page_index, layer_name, object_type, query. Для изображения по запросу укажите bitmap_ref и source_sha256. Ссылки td: действуют только для этого снимка. Для правок откройте копию через corel_open_document и получите StaticID из corel_inspect_document. Возвращает job_id.",
+  "corel_open_document": "Открыть CDR и получить document_id. Для правок по анализу передайте source_sha256 и новый путь copy_to вместе. CorelDRAW откроет проверенную копию. Возвращает job_id.",
   "corel_save_document": "Сохранить точный CDR; существующий файл назначения заменяется автоматически. Возвращает job_id.",
   "corel_close_document": "Закрыть точный документ; CorelDRAW не закрывается. Возвращает job_id.",
   "corel_export": "Экспорт PNG/PDF/SVG/JPEG/TIFF/AI/EPS/DXF/PLT через промежуточный файл с автоматической заменой назначения. Возвращает job_id.",
-  "corel_preview": "PNG-превью страницы или выделения (`target=page|selection`). Получить изображение через corel_get_job.",
+  "corel_preview": "PNG-превью страницы или выделения (`target=page|selection`). Для области по рамке укажите frame_static_id и page_index при target=page. Для сравнения укажите compare_job_id предыдущего превью и тот же max_size. Только по явной просьбе пользователя: не вызывать автоматически после рисования, проверки, сохранения или экспорта. Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ. Получить изображение через corel_get_job.",
   "corel_describe_api": "Метаданные установленного API 27; выражения и вызовы запрещены. Возвращает job_id.",
   "corel_measure_shapes": "Измерить векторные фигуры или выделение: минимальная ширина и прямоугольник по объектам и набору. Возвращает job_id.",
   "corel_add_note": "Локально сохранить непроверенную находку. Текст не исполняется и не меняет скилл.",
   "corel_export_diagnostics": "Создать локальный краткий технический отчёт без кода, путей и пользовательского содержимого.",
   "corel_list_artifacts": "Показать размеры, возраст и защищённые артефакты заданий.",
   "corel_prune_artifacts": "Удалить выбранные внутренние артефакты после проверки prune_token; компактный отчёт и идемпотентность сохраняются.",
+  "corel_acknowledge_outcome": "После проверки состояния документа явно разобрать unknown/частичный исход и снять запрет новых правок. Не меняет исход задания, не удаляет отчёты и не повторяет операцию.",
   "corel_create_batch": "Создать до 1000 фигур и надписей готовой пакетной операцией. Точные document/page/layer IDs, координаты в мм. Возвращает job_id.",
   "corel_update_batch": "Применить индивидуальный стиль и одну трансформацию к каждому из до 1000 точных StaticID. Сначала стиль, затем трансформация. Возвращает job_id."
 }
@@ -196,14 +209,19 @@ legacy range, затем page; отдельного schema-default для target
 {"tool":"corel_transform_shapes","required":[],"defaults":{},"enums":{}}
 {"tool":"corel_duplicate_shapes","required":["request_id","document_id","page_index","static_ids","copies","step_x_mm","step_y_mm"],"defaults":{"deadline_seconds":600},"enums":{}}
 {"tool":"corel_style_shapes","required":["request_id","document_id","page_index","static_ids"],"defaults":{"deadline_seconds":600},"enums":{}}
+{"tool":"corel_set_transparency","required":["request_id","document_id","page_index","static_ids","kind"],"defaults":{"deadline_seconds":600},"enums":{"kind":["none","uniform","fountain"],"type":["linear","radial","conical","square"],"applied_to":["fill","outline","fill_and_outline"],"merge_mode":["normal","multiply","screen","overlay","behind"]}}
+{"tool":"corel_apply_drop_shadow","required":["request_id","document_id","page_index","static_ids","kind"],"defaults":{"deadline_seconds":600},"enums":{"kind":["shadow","none"],"type":["flat","bottom","top","left","right"],"feather_type":["inside","middle","outside","average","gaussian"],"feather_edge":["linear","squared","flat","inverse_squared","mesa","gaussian"],"merge_mode":["normal","multiply","screen","overlay","behind"]}}
 {"tool":"corel_manage_layers","required":[],"defaults":{},"enums":{}}
 {"tool":"corel_group_shapes","required":[],"defaults":{},"enums":{}}
 {"tool":"corel_boolean_shapes","required":["request_id","document_id","page_index","action","left_id","right_id","keep_left","keep_right"],"defaults":{"deadline_seconds":600},"enums":{"action":["weld","trim","intersect"]}}
 {"tool":"corel_create_text","required":[],"defaults":{},"enums":{}}
 {"tool":"corel_convert_to_curves","required":["request_id","document_id","page_index","static_ids"],"defaults":{"deadline_seconds":600},"enums":{}}
 {"tool":"corel_status","required":[],"defaults":{"deadline_seconds":600},"enums":{}}
+{"tool":"corel_list_macros","required":[],"defaults":{},"enums":{}}
+{"tool":"corel_run_macro","required":["request_id","document_id","page_index","macro_id","static_ids","parameters"],"defaults":{"deadline_seconds":600},"enums":{}}
 {"tool":"corel_inspect_document","required":["document_id"],"defaults":{"offset":0,"limit":100,"recursive":false,"max_depth":8,"max_visited":10000,"include_text":false,"text_limit":1000,"deadline_seconds":600},"enums":{}}
 {"tool":"corel_create_document","required":["request_id"],"defaults":{"width_mm":210,"height_mm":297,"deadline_seconds":600},"enums":{}}
+{"tool":"corel_analyze_cdr","required":["path"],"defaults":{"detail":"summary","include_hidden":false,"offset":0,"limit":30,"deadline_seconds":600},"enums":{"detail":["summary","objects","spans"]}}
 {"tool":"corel_open_document","required":["request_id","path"],"defaults":{"deadline_seconds":600},"enums":{}}
 {"tool":"corel_save_document","required":["request_id","document_id"],"defaults":{"deadline_seconds":600},"enums":{}}
 {"tool":"corel_close_document","required":["request_id","document_id"],"defaults":{"discard_changes":false,"deadline_seconds":600},"enums":{}}
@@ -215,6 +233,7 @@ legacy range, затем page; отдельного schema-default для target
 {"tool":"corel_export_diagnostics","required":["request_id","job_id"],"defaults":{"overwrite":false},"enums":{}}
 {"tool":"corel_list_artifacts","required":[],"defaults":{"offset":0,"limit":50},"enums":{}}
 {"tool":"corel_prune_artifacts","required":["request_id","candidates"],"defaults":{},"enums":{}}
+{"tool":"corel_acknowledge_outcome","required":["request_id","job_id","note"],"defaults":{},"enums":{}}
 {"tool":"corel_get_job","required":["job_id"],"defaults":{"wait_seconds":0,"log_lines":50,"include_preview":false},"enums":{}}
 {"tool":"corel_guide","required":[],"defaults":{"offset":0,"limit":8000},"enums":{"topic":["skill","tools","operations","api","recipes","pitfalls","install"]}}
 ```

@@ -120,7 +120,7 @@ async def test_fixture_template_cli_works_without_install_or_corel(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize('mode', ['success', 'bad_png', 'drawing_failure', 'cleanup_failure', 'unknown_creation',
+@pytest.mark.parametrize('mode', ['success', 'bad_png', 'drawing_failure', 'drawing_partial', 'cleanup_failure', 'unknown_creation',
                                   'retained_gms', 'baseline_failure', 'localized_version', 'wrong_version'])
 async def test_http_smoke_preserves_baseline_and_closes_only_created_documents(tmp_path, mode):
     module = smoke()
@@ -158,11 +158,12 @@ async def test_http_smoke_preserves_baseline_and_closes_only_created_documents(t
         assert transports[0].returncode == 0
         return
     assert len(proof['created_document_ids']) == 2
-    if mode == 'retained_gms':
+    if mode in {'retained_gms', 'drawing_partial'}:
         assert proof['cleanup_state'] == 'blocked'
         assert proof['remaining_document_ids'] == proof['created_document_ids']
-        assert proof['retained_projects'][0]['name'].startswith('CorelMcp_fixture_')
-        assert any(row['status'] == 'halted' for row in proof['runs'])
+        if mode == 'retained_gms':
+            assert proof['retained_projects'][0]['name'].startswith('CorelMcp_fixture_')
+        assert any(row['status'] == 'uncertain' for row in proof['runs'])
         calls = [json.loads(line) for line in (transports[0].marker.path.parent / 'runs/calls.jsonl').read_text().splitlines()]
         assert not any(call['tool'] == 'corel_close_document' for call in calls)
         assert len([call for call in calls if call['tool'] == 'corel_create_shapes']) == 1

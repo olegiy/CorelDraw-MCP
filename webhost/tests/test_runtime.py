@@ -68,12 +68,17 @@ async def test_typed_multicommand_recipe_uses_observed_revision_and_same_page_wi
     run = await runtime.start(cmd)
     snapshot = await wait_run(store, run.id, timeout=10)
     assert snapshot.status == 'completed' and snapshot.max_calls == 20
-    assert snapshot.counters.calls == 9 and snapshot.counters.turns == 4
+    assert snapshot.counters.calls == 6 and snapshot.counters.turns == 4
     system = '\n'.join(item['content'] for item in provider.histories[0] if item['role'] == 'system')
     assert 'corel_execute_vba' not in system and 'corel_build_vba' not in system
+    assert 'Превью по умолчанию не создавай' in system
+    assert 'только по явной просьбе пользователя' in system
+    assert 'Нужно превью?' in system and '10 секунд' in system
+    assert 'не должен останавливать' in system and 'продолжай без него' in system
     assert calls(store, 'corel_layout_shapes')[-1]['args']['expected_revision'] == '1' * 64
+    assert calls(store, 'corel_preview') == []
     assert all(item['args']['document_id'] == 'fixture-b' and item['args']['page_index'] == 2
-               for tool in ('corel_create_shapes', 'corel_layout_shapes', 'corel_preview', 'corel_inspect_document')
+               for tool in ('corel_create_shapes', 'corel_layout_shapes', 'corel_inspect_document')
                for item in calls(store, tool))
 
 
@@ -104,7 +109,7 @@ async def test_agent_serializes_terminal_tool_results_before_next_turn(runtime, 
     assert provider.closed
 
 
-async def test_verified_preview_to_model_is_automatic(runtime, store):
+async def test_verified_explicit_preview_is_attached_to_model_history(runtime, store):
     provider, cmd = await configure(runtime, store, [completion('corel_preview'), completion()])
     run = await runtime.start(cmd)
     assert (await wait_run(store, run.id)).status == 'completed'
@@ -147,19 +152,24 @@ async def test_background_drawing_executes_and_postchecks_without_confirmation(r
     provider, cmd = await configure(runtime, store, [completion("corel_edit_text", **drawing_arguments("fixture")), completion()])
     run = await runtime.start(cmd)
     snapshot = await wait_run(store, run.id)
-    assert snapshot.status == "completed" and snapshot.counters.calls == 3
+    assert snapshot.status == "completed" and snapshot.counters.calls == 2
     assert len(provider.histories) == 2
     assert len(calls(store, 'corel_edit_text')) == 1
+    assert len(calls(store, 'corel_inspect_document')) == 1
+    assert calls(store, 'corel_preview') == []
+    assert not any(event.type == 'image' for event in await store.get_events(run.id))
     assert not any(event.type == 'confirmation' for event in await store.get_events(run.id))
 
 
 async def test_failed_drawing_is_not_repaired_or_retried(runtime, store):
     provider, cmd = await configure(runtime, store, [completion("corel_edit_text", **drawing_arguments("fail")), completion()])
     run = await runtime.start(cmd)
-    assert (await wait_run(store, run.id)).status == "failed"
+    # A failed mutation with applied=true is unsafe, including after publishing a copy.
+    assert (await wait_run(store, run.id)).status == "uncertain"
     assert len(provider.histories) == 1 and len(calls(store, "corel_edit_text")) == 1
     operations = await store.get_operations(run.id)
     assert operations[0]["result"]["applied"] is True
+    assert operations[0]["result"]["outcome"] == "unknown"
 
 
 async def test_stop_during_model_wait_cancels_only_model_not_com(runtime, store):

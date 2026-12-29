@@ -16,9 +16,10 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { AutomationFailure, type Job } from './types.js';
+import { JOB_ID_RE } from './job-id.js';
 import { publicObserverSummary } from './historical-reports.js';
 
-const validId = /^(?:[a-f0-9-]{36}|req-[a-f0-9]{64})$/;
+const validId = JOB_ID_RE;
 export function assertNoLinks(path: string): void {
   let current = resolve(path);
   for (;;) {
@@ -28,6 +29,17 @@ export function assertNoLinks(path: string): void {
     if (parent === current) break;
     current = parent;
   }
+}
+/** True when `path` is `parent` itself or below it; `..` and absolute results are outside. */
+export function isInside(parent: string, path: string): boolean {
+  const rel = relative(resolve(parent), resolve(path));
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+}
+export function assertInside(parent: string, path: string, code: string, message: string): void {
+  if (!isInside(parent, path)) throw new AutomationFailure(code, message);
+}
+export function assertOutside(parent: string, path: string, code: string, message: string): void {
+  if (isInside(parent, path)) throw new AutomationFailure(code, message);
 }
 export function atomicJson(path: string, value: unknown, overwrite = true): void {
   assertNoLinks(dirname(path));
@@ -110,8 +122,12 @@ const code = (value: unknown): string | undefined =>
   typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,99}$/.test(value) ? value : undefined;
 const version = (value: unknown): string =>
   typeof value === 'string' && /^v?\d+(?:\.\d+){0,3}(?:-[a-z0-9.-]+)?$/i.test(value) ? value : 'нет данных';
+/** Cleanup failures reduced to codes: messages and paths never leave the machine. */
+const cleanupCodes = (cleanup: Job['cleanup']): { code: string }[] =>
+  Array.isArray(cleanup?.errors)
+    ? (cleanup.errors as Record<string, unknown>[]).map((error) => ({ code: code(error.code) ?? 'CLEANUP_FAILED' }))
+    : [];
 export function diagnosticSummary(job: Job): Record<string, any> {
-  const errors = Array.isArray(job.cleanup?.errors) ? (job.cleanup.errors as Record<string, unknown>[]) : [];
   const observer = publicObserverSummary(job.vba_observer);
   return {
     diagnostic_id: createHash('sha256').update(job.job_id).digest('hex'),
@@ -139,7 +155,7 @@ export function diagnosticSummary(job: Job): Record<string, any> {
     cleanup: {
       completed: typeof job.cleanup?.completed === 'boolean' ? job.cleanup.completed : 'нет данных',
       project_retained: typeof job.cleanup?.project_retained === 'boolean' ? job.cleanup.project_retained : 'нет данных',
-      errors: errors.map((e) => ({ code: code(e.code) ?? 'CLEANUP_FAILED' })),
+      errors: cleanupCodes(job.cleanup),
     },
     details_pruned: job.details_pruned === true,
     ...(observer ? { vba_observer: observer } : {}),
@@ -147,6 +163,54 @@ export function diagnosticSummary(job: Job): Record<string, any> {
 }
 function validTime(value: unknown): string | null {
   return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) ? value : null;
+}
+
+/**
+ * The report kept after a prune: reservation, outcome and observer evidence,
+ * never artifacts, arguments or raw messages.
+ */
+function compactJob(job: Job, directory: string, report: string, files: { token: string; bytes: number }): Job {
+  const observer = publicObserverSummary(job.vba_observer);
+  return {
+    job_id: job.job_id,
+    owner_pid: job.owner_pid,
+    owner_session: job.owner_session,
+    fingerprint: job.fingerprint,
+    tool: job.tool,
+    status: job.status,
+    stage: job.stage,
+    started_at: job.started_at,
+    ...(job.finished_at ? { finished_at: job.finished_at } : {}),
+    deadline_at: job.deadline_at,
+    deadline_exceeded: job.deadline_exceeded,
+    run_directory: directory,
+    report_path: report,
+    log_path: join(directory, 'run.log'),
+    artifacts: [],
+    warnings: [],
+    details_pruned: true,
+    ...(observer ? { vba_observer: observer } : {}),
+    ...(job.tool_policy ? { tool_policy: job.tool_policy } : {}),
+    ...(job.request_id ? { request_id: job.request_id } : {}),
+    ...(job.versions ? { versions: job.versions } : {}),
+    ...(job.error
+      ? {
+          error: {
+            code: job.error.code,
+            ...(typeof job.error.applied === 'boolean' ? { applied: job.error.applied } : {}),
+            stage: job.error.stage,
+            message: 'Подробности удалены по явной команде.',
+            ...(job.error.number !== undefined ? { number: job.error.number } : {}),
+          },
+        }
+      : {}),
+    cleanup: {
+      ...(typeof job.cleanup?.completed === 'boolean' ? { completed: job.cleanup.completed } : {}),
+      ...(typeof job.cleanup?.project_retained === 'boolean' ? { project_retained: job.cleanup.project_retained } : {}),
+      errors: cleanupCodes(job.cleanup),
+    },
+    pruned_inventory: { token: files.token, bytes: files.bytes },
+  };
 }
 
 export class ArtifactStore {
@@ -208,51 +272,7 @@ export class ArtifactStore {
         if (files.token !== candidate.prune_token)
           return { job_id: id, pruned: false, code: 'ARTIFACTS_CHANGED' };
         const report = join(directory, 'report.json');
-        const observer = publicObserverSummary(job.vba_observer);
-        const compact: Job = {
-          job_id: job.job_id,
-          owner_pid: job.owner_pid,
-          owner_session: job.owner_session,
-          fingerprint: job.fingerprint,
-          tool: job.tool,
-          status: job.status,
-          stage: job.stage,
-          started_at: job.started_at,
-          ...(job.finished_at ? { finished_at: job.finished_at } : {}),
-          deadline_at: job.deadline_at,
-          deadline_exceeded: job.deadline_exceeded,
-          run_directory: directory,
-          report_path: report,
-          log_path: join(directory, 'run.log'),
-          artifacts: [],
-          warnings: [],
-          details_pruned: true,
-          ...(observer ? { vba_observer: observer } : {}),
-          ...(job.tool_policy ? { tool_policy: job.tool_policy } : {}),
-          ...(job.request_id ? { request_id: job.request_id } : {}),
-          ...(job.versions ? { versions: job.versions } : {}),
-          ...(job.error
-            ? {
-                error: {
-                   code: job.error.code,
-                   ...(typeof job.error.applied === 'boolean' ? { applied: job.error.applied } : {}),
-                  stage: job.error.stage,
-                  message: 'Подробности удалены по явной команде.',
-                  ...(job.error.number !== undefined ? { number: job.error.number } : {}),
-                },
-              }
-            : {}),
-          cleanup: {
-            ...(typeof job.cleanup?.completed === 'boolean' ? {completed: job.cleanup.completed} : {}),
-            ...(typeof job.cleanup?.project_retained === 'boolean' ? {project_retained: job.cleanup.project_retained} : {}),
-            errors: Array.isArray(job.cleanup?.errors)
-              ? (job.cleanup.errors as Record<string, unknown>[]).map((error) => ({
-                  code: code(error.code) ?? 'CLEANUP_FAILED',
-                }))
-              : [],
-          },
-          pruned_inventory: { token: files.token, bytes: files.bytes },
-        };
+        const compact = compactJob(job, directory, report, files);
         // Preserve the reservation and compact outcome BEFORE removing any source.
         atomicJson(report, compact);
         for (const entry of [...files.entries].reverse()) {

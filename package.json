@@ -9,6 +9,11 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "setup:tracedraw": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/Setup-TraceDraw.ps1",
+    "demo:tracedraw": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/Test-CdrWorkflow.ps1",
+    "verify:visual": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/Test-CdrWorkflow.ps1 -Visual",
+    "prepare:clients": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/Test-CdrWorkflow.ps1 -Clients",
+    "test:tracedraw": "npm run build && node test/integration-tracedraw.mjs",
     "start": "node dist/index.js",
     "test": "npm run build && node --test test/*.test.mjs",
     "check:contracts": "npm run build && node scripts/check-contracts.mjs",

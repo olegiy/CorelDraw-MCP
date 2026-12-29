@@ -29,14 +29,19 @@ def assert_no_links(path: Path):
 
 
 def decode_png(block):
+    return decode_image(block, allow_jpeg=False)
+
+
+def decode_image(block, *, allow_jpeg):
     try:
-        if block.mime_type != "image/png" or len(block.data) > ((MAX_PREVIEW_BYTES + 2) // 3) * 4:
+        jpeg = allow_jpeg and block.mime_type == 'image/jpeg'
+        if (not jpeg and block.mime_type != "image/png") or len(block.data) > ((MAX_PREVIEW_BYTES + 2) // 3) * 4:
             raise ValueError
         data = base64.b64decode(block.data, validate=True)
-        if not 0 < len(data) <= MAX_PREVIEW_BYTES or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        if not 0 < len(data) <= MAX_PREVIEW_BYTES or not data.startswith(b"\xff\xd8\xff" if jpeg else b"\x89PNG\r\n\x1a\n"):
             raise ValueError
         with Image.open(io.BytesIO(data)) as image:
-            if image.format != "PNG" or not all(1 <= dimension <= 2400 for dimension in image.size):
+            if image.format != ("JPEG" if jpeg else "PNG") or not all(1 <= dimension <= 2400 for dimension in image.size):
                 raise ValueError
             width, height = image.size
             image.verify()
@@ -44,7 +49,7 @@ def decode_png(block):
             image.load()
         return data, width, height
     except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
-        raise AgentError("PREVIEW_INVALID", "Превью не является допустимым PNG до 10 МиБ и 2400 px.", 422) from None
+        raise AgentError("PREVIEW_INVALID", "Нужно корректное изображение до 10 МиБ и 2400 px.", 422) from None
 
 
 def write_bytes(path: Path, data: bytes):

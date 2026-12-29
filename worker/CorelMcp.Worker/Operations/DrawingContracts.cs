@@ -29,16 +29,27 @@ internal abstract record ColorSpec;
 internal sealed record RgbSpec(int R, int G, int B) : ColorSpec;
 internal sealed record CmykSpec(int C, int M, int Y, int K) : ColorSpec;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
-[JsonDerivedType(typeof(NoFill), "none"), JsonDerivedType(typeof(UniformFill), "uniform")]
+[JsonDerivedType(typeof(NoFill), "none"), JsonDerivedType(typeof(UniformFill), "uniform"), JsonDerivedType(typeof(FountainFill), "fountain")]
 internal abstract record FillSpec;
 internal sealed record NoFill : FillSpec;
 internal sealed record UniformFill(ColorSpec Color) : FillSpec;
+internal sealed record FountainStop(int Position, ColorSpec Color);
+internal sealed record FountainFill(string Type, FountainStop[] Stops, double? AngleDeg = null, double? CenterOffsetXPercent = null, double? CenterOffsetYPercent = null,
+    string? Spread = null, int? Steps = null, int? EdgePad = null, int? MidPoint = null, bool? SmoothBlend = null, string? BlendType = null) : FillSpec;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(NoOutline), "none"), JsonDerivedType(typeof(UniformOutline), "uniform")]
 internal abstract record OutlineSpec;
 internal sealed record NoOutline : OutlineSpec;
 internal sealed record UniformOutline(ColorSpec Color, double WidthMm) : OutlineSpec;
 internal sealed record StyleCommand(int[] StaticIds, FillSpec? Fill = null, OutlineSpec? Outline = null) : IDrawingCommand;
+// Optional fields carry JSON defaults so absent snake_case keys deserialize to null; required binding follows C# positional rules.
+// applied_to/merge_mode are the envelope: nullable and optional for kind none (defaults fill/normal, ignored on removal),
+// required for uniform/fountain.
+internal sealed record TransparencyCommand(int[] StaticIds, string Kind, string? AppliedTo = null, string? MergeMode = null, int? Value = null, int? Start = null, int? End = null,
+    string? Type = null, double? AngleDeg = null, double? CenterOffsetXPercent = null, double? CenterOffsetYPercent = null, bool? Freeze = null) : IDrawingCommand;
+internal sealed record DropShadowCommand(int[] StaticIds, string Kind, string? Type = null, int? Opacity = null, int? Feather = null,
+    double? OffsetXMm = null, double? OffsetYMm = null, ColorSpec? Color = null, string? FeatherType = null, string? FeatherEdge = null,
+    string? MergeMode = null, int? Fade = null) : IDrawingCommand;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "action")]
 [JsonDerivedType(typeof(CreateLayerCommand), "create"), JsonDerivedType(typeof(RenameLayerCommand), "rename"), JsonDerivedType(typeof(LayerFlagsCommand), "set_flags"), JsonDerivedType(typeof(MoveToLayerCommand), "move_shapes")]
 internal abstract record LayerCommand : IDrawingCommand;
@@ -71,7 +82,8 @@ internal static class DrawingContracts
     };
     public static bool IsDrawingTool(string tool) => tool is "corel_create_shapes" or "corel_transform_shapes" or "corel_duplicate_shapes" or "corel_style_shapes"
         or "corel_manage_layers" or "corel_group_shapes" or "corel_boolean_shapes" or "corel_create_text" or "corel_convert_to_curves"
-        or "corel_align_shapes" or "corel_grid_duplicate" or "corel_layout_shapes" or "corel_import" or "corel_manage_pages" or "corel_powerclip";
+        or "corel_align_shapes" or "corel_grid_duplicate" or "corel_layout_shapes" or "corel_import" or "corel_manage_pages" or "corel_powerclip"
+        or "corel_set_transparency" or "corel_apply_drop_shadow";
     public static DrawingArguments Parse(string tool, JsonElement args)
     {
         try
@@ -90,7 +102,8 @@ internal static class DrawingContracts
                 "corel_boolean_shapes" => Read<BooleanCommand>(payload), "corel_create_text" => Read<CreateTextCommand>(payload),
                 "corel_convert_to_curves" => Read<ConvertCommand>(payload), "corel_align_shapes" => Read<AlignCommand>(payload),
                 "corel_grid_duplicate" => Read<GridCommand>(payload), "corel_layout_shapes" => Read<LayoutCommand>(payload),
-                "corel_import" => Read<ImportCommand>(payload),"corel_manage_pages"=>Read<PageCommand>(payload),"corel_powerclip"=>Read<ClipCommand>(payload),_ => throw new JsonException()
+                "corel_import" => Read<ImportCommand>(payload),"corel_manage_pages"=>Read<PageCommand>(payload),"corel_powerclip"=>Read<ClipCommand>(payload),
+                "corel_set_transparency" => Read<TransparencyCommand>(payload),"corel_apply_drop_shadow" => Read<DropShadowCommand>(payload),_ => throw new JsonException()
             };
             Validate(command);
             return new(binding.RequestId, binding.DocumentId, binding.PageIndex, command, binding.DeadlineSeconds);
@@ -118,6 +131,179 @@ internal static class DrawingContracts
             case CmykSpec cmyk: foreach (var n in new[] { cmyk.C, cmyk.M, cmyk.Y, cmyk.K }) OperationContracts.Range(n, 0, 100, "CMYK"); break;
         }
     }
+    internal static void ValidateFountain(FountainFill fountain)
+    {
+        Check(fountain.Type is "linear" or "radial" or "conical" or "square");
+        Check(fountain.Stops.Length is >= 2 and <= 16);
+        Check(fountain.Stops[0].Position == 0 && fountain.Stops[^1].Position == 100);
+        for (var index = 1; index < fountain.Stops.Length; index++) Check(fountain.Stops[index].Position > fountain.Stops[index - 1].Position);
+        for (var index = 1; index < fountain.Stops.Length - 1; index++) Check(fountain.Stops[index].Position is >= 1 and <= 99);
+        foreach (var stop in fountain.Stops) Color(stop.Color);
+        if (fountain.AngleDeg is { } angle)
+        {
+            Check(fountain.Type is not "radial");
+            Check(double.IsFinite(angle) && angle is >= -360 and <= 360);
+        }
+        if (fountain.CenterOffsetXPercent is not null || fountain.CenterOffsetYPercent is not null) Check(fountain.Type is not "linear");
+        if (fountain.CenterOffsetXPercent is { } x) Check(double.IsFinite(x) && x is >= -100 and <= 100);
+        if (fountain.CenterOffsetYPercent is { } y) Check(double.IsFinite(y) && y is >= -100 and <= 100);
+        Check(fountain.Spread is null or "pad" or "reflect" or "repeat");
+        if (fountain.Steps is { } steps) OperationContracts.Range(steps, 2, 999, "steps");
+        if (fountain.EdgePad is { } edgePad) OperationContracts.Range(edgePad, 0, 100, "edge_pad");
+        if (fountain.MidPoint is { } midPoint) OperationContracts.Range(midPoint, 0, 100, "mid_point");
+        Check(fountain.BlendType is null or "direct" or "rainbow_cw" or "rainbow_ccw" or "custom");
+    }
+    // direct→cdrDirectFountainFillBlend(0), rainbow_cw→cdrRainbowCWFountainFillBlend(1), rainbow_ccw→cdrRainbowCCWFountainFillBlend(2), custom→cdrCustomFountainFillBlend(3); verified via installed typelib describe_api.
+    internal static VGCore.cdrFountainFillBlendType FountainBlendType(string blendType) => blendType switch
+    {
+        "direct" => VGCore.cdrFountainFillBlendType.cdrDirectFountainFillBlend,
+        "rainbow_cw" => VGCore.cdrFountainFillBlendType.cdrRainbowCWFountainFillBlend,
+        "rainbow_ccw" => VGCore.cdrFountainFillBlendType.cdrRainbowCCWFountainFillBlend,
+        "custom" => VGCore.cdrFountainFillBlendType.cdrCustomFountainFillBlend,
+        _ => throw new OperationFailure("INVALID_INPUT", "Неподдерживаемый blend_type fountain-заливки.")
+    };
+    // linear→cdrLinearFountainFill(1), radial→cdrRadialFountainFill(2), conical→cdrConicalFountainFill(3), square→cdrSquareFountainFill(4); verified via installed typelib describe_api.
+    internal static VGCore.cdrFountainFillType FountainType(string type) => type switch
+    {
+        "linear" => VGCore.cdrFountainFillType.cdrLinearFountainFill,
+        "radial" => VGCore.cdrFountainFillType.cdrRadialFountainFill,
+        "conical" => VGCore.cdrFountainFillType.cdrConicalFountainFill,
+        "square" => VGCore.cdrFountainFillType.cdrSquareFountainFill,
+        _ => throw new OperationFailure("INVALID_INPUT", "Неподдерживаемый тип fountain-заливки.")
+    };
+    // pad→cdrFountainFillSpreadMethodPad(0), reflect→cdrFountainFillSpreadMethodReflect(1), repeat→cdrFountainFillSpreadMethodRepeat(2).
+    internal static VGCore.cdrFountainFillSpreadMethod FountainSpread(string spread) => spread switch
+    {
+        "pad" => VGCore.cdrFountainFillSpreadMethod.cdrFountainFillSpreadMethodPad,
+        "reflect" => VGCore.cdrFountainFillSpreadMethod.cdrFountainFillSpreadMethodReflect,
+        "repeat" => VGCore.cdrFountainFillSpreadMethod.cdrFountainFillSpreadMethodRepeat,
+        _ => throw new OperationFailure("INVALID_INPUT", "Неподдерживаемый spread fountain-заливки.")
+    };
+    // Per-kind presence matrix mirrored from the zod union refines; everything is rejected before any COM call.
+    internal static void ValidateTransparency(TransparencyCommand transparency)
+    {
+        Ids(transparency.StaticIds);
+        Check(transparency.Kind is "none" or "uniform" or "fountain");
+        // Optional envelope: whitelisted when present, required for apply kinds, ignored (with defaults fill/normal) on removal.
+        Check(transparency.AppliedTo is null or "fill" or "outline" or "fill_and_outline");
+        Check(transparency.MergeMode is null or "normal" or "multiply" or "screen" or "overlay" or "behind");
+        if (transparency.Kind != "none")
+        {
+            Check(transparency.AppliedTo is not null);
+            Check(transparency.MergeMode is not null);
+        }
+        switch (transparency.Kind)
+        {
+            case "none":
+                Check(transparency.Value is null && transparency.Start is null && transparency.End is null && transparency.Type is null
+                    && transparency.AngleDeg is null && transparency.CenterOffsetXPercent is null && transparency.CenterOffsetYPercent is null
+                    && transparency.Freeze is null);
+                break;
+            case "uniform":
+                Check(transparency.Value is not null);
+                Check(transparency.Start is null && transparency.End is null && transparency.Type is null && transparency.AngleDeg is null
+                    && transparency.CenterOffsetXPercent is null && transparency.CenterOffsetYPercent is null);
+                OperationContracts.Range(transparency.Value!.Value, 0, 100, "value");
+                break;
+            default:
+                Check(transparency.Start is not null && transparency.End is not null && transparency.Type is not null);
+                Check(transparency.Value is null);
+                OperationContracts.Range(transparency.Start!.Value, 0, 100, "start");
+                OperationContracts.Range(transparency.End!.Value, 0, 100, "end");
+                Check(transparency.Type is "linear" or "radial" or "conical" or "square");
+                if (transparency.AngleDeg is { } angle)
+                {
+                    Check(transparency.Type != "radial");
+                    Check(double.IsFinite(angle) && angle is >= -360 and <= 360);
+                }
+                if (transparency.CenterOffsetXPercent is not null || transparency.CenterOffsetYPercent is not null) Check(transparency.Type != "linear");
+                if (transparency.CenterOffsetXPercent is { } x) Check(double.IsFinite(x) && x is >= -100 and <= 100);
+                if (transparency.CenterOffsetYPercent is { } y) Check(double.IsFinite(y) && y is >= -100 and <= 100);
+                break;
+        }
+    }
+    // fill→cdrApplyToFill(0), outline→cdrApplyToOutline(1), fill_and_outline→cdrApplyToFillAndOutline(2); verified via installed typelib describe_api.
+    internal static VGCore.cdrTransparencyAppliedTo TransparencyAppliedTo(string appliedTo) => appliedTo switch
+    {
+        "fill" => VGCore.cdrTransparencyAppliedTo.cdrApplyToFill,
+        "outline" => VGCore.cdrTransparencyAppliedTo.cdrApplyToOutline,
+        "fill_and_outline" => VGCore.cdrTransparencyAppliedTo.cdrApplyToFillAndOutline,
+        _ => throw new OperationFailure("INVALID_INPUT", "Неподдерживаемый applied_to прозрачности.")
+    };
+    // Whitelisted cdrMergeMode names verified via installed typelib: normal=0, multiply=9, screen=28, overlay=29, behind=27.
+    internal static VGCore.cdrMergeMode MergeMode(string mergeMode) => mergeMode switch
+    {
+        "normal" => VGCore.cdrMergeMode.cdrMergeNormal,
+        "multiply" => VGCore.cdrMergeMode.cdrMergeMultiply,
+        "screen" => VGCore.cdrMergeMode.cdrMergeScreen,
+        "overlay" => VGCore.cdrMergeMode.cdrMergeOverlay,
+        "behind" => VGCore.cdrMergeMode.cdrMergeBehind,
+        _ => throw new OperationFailure("INVALID_INPUT", "Неподдерживаемый merge_mode.")
+    };
+    // Presence matrix mirrored from the zod refines: kind shadow requires every shadow field, kind none forbids them all
+    // except the optional (ignored) merge_mode envelope. fade is rejected for flat before any COM call.
+    internal static void ValidateDropShadow(DropShadowCommand shadow)
+    {
+        Ids(shadow.StaticIds);
+        Check(shadow.Kind is "shadow" or "none");
+        Check(shadow.MergeMode is null or "normal" or "multiply" or "screen" or "overlay" or "behind");
+        if (shadow.Kind == "none")
+        {
+            Check(shadow.Type is null && shadow.Opacity is null && shadow.Feather is null && shadow.OffsetXMm is null && shadow.OffsetYMm is null
+                && shadow.Color is null && shadow.FeatherType is null && shadow.FeatherEdge is null && shadow.Fade is null);
+            return;
+        }
+        Check(shadow.Type is "flat" or "bottom" or "top" or "left" or "right");
+        Check(shadow.Opacity is not null);
+        Check(shadow.Feather is not null);
+        Check(shadow.OffsetXMm is not null);
+        Check(shadow.OffsetYMm is not null);
+        Check(shadow.Color is not null);
+        Check(shadow.FeatherType is "inside" or "middle" or "outside" or "average" or "gaussian");
+        Check(shadow.FeatherEdge is "linear" or "squared" or "flat" or "inverse_squared" or "mesa" or "gaussian");
+        Check(shadow.MergeMode is not null);
+        OperationContracts.Range(shadow.Opacity!.Value, 0, 100, "opacity");
+        OperationContracts.Range(shadow.Feather!.Value, 0, 100, "feather");
+        Check(double.IsFinite(shadow.OffsetXMm!.Value) && shadow.OffsetXMm.Value is >= -1000 and <= 1000);
+        Check(double.IsFinite(shadow.OffsetYMm!.Value) && shadow.OffsetYMm.Value is >= -1000 and <= 1000);
+        Color(shadow.Color!);
+        if (shadow.Fade is { } fade)
+        {
+            Check(shadow.Type != "flat");
+            OperationContracts.Range(fade, 0, 100, "fade");
+        }
+    }
+    // flat→cdrDropShadowFlat(0), bottom→cdrDropShadowBottom(1), top→cdrDropShadowTop(2), left→cdrDropShadowLeft(3), right→cdrDropShadowRight(4); verified via installed typelib describe_api.
+    internal static VGCore.cdrDropShadowType DropShadowType(string type) => type switch
+    {
+        "flat" => VGCore.cdrDropShadowType.cdrDropShadowFlat,
+        "bottom" => VGCore.cdrDropShadowType.cdrDropShadowBottom,
+        "top" => VGCore.cdrDropShadowType.cdrDropShadowTop,
+        "left" => VGCore.cdrDropShadowType.cdrDropShadowLeft,
+        "right" => VGCore.cdrDropShadowType.cdrDropShadowRight,
+        _ => throw new OperationFailure("INVALID_INPUT", "Неподдерживаемый тип тени.")
+    };
+    // inside→cdrFeatherInside(0), middle→cdrFeatherMiddle(1), outside→cdrFeatherOutside(2), average→cdrFeatherAverage(3), gaussian→cdrFeatherGaussianBlur(4); verified via installed typelib describe_api.
+    internal static VGCore.cdrFeatherType FeatherType(string featherType) => featherType switch
+    {
+        "inside" => VGCore.cdrFeatherType.cdrFeatherInside,
+        "middle" => VGCore.cdrFeatherType.cdrFeatherMiddle,
+        "outside" => VGCore.cdrFeatherType.cdrFeatherOutside,
+        "average" => VGCore.cdrFeatherType.cdrFeatherAverage,
+        "gaussian" => VGCore.cdrFeatherType.cdrFeatherGaussianBlur,
+        _ => throw new OperationFailure("INVALID_INPUT", "Неподдерживаемый feather_type тени.")
+    };
+    // linear→cdrEdgeLinear(0), squared→cdrEdgeSquared(1), flat→cdrEdgeFlat(2), inverse_squared→cdrEdgeInverseSquared(3), mesa→cdrEdgeMesa(4), gaussian→cdrEdgeGaussian(5); verified via installed typelib describe_api.
+    internal static VGCore.cdrEdgeType FeatherEdge(string featherEdge) => featherEdge switch
+    {
+        "linear" => VGCore.cdrEdgeType.cdrEdgeLinear,
+        "squared" => VGCore.cdrEdgeType.cdrEdgeSquared,
+        "flat" => VGCore.cdrEdgeType.cdrEdgeFlat,
+        "inverse_squared" => VGCore.cdrEdgeType.cdrEdgeInverseSquared,
+        "mesa" => VGCore.cdrEdgeType.cdrEdgeMesa,
+        "gaussian" => VGCore.cdrEdgeType.cdrEdgeGaussian,
+        _ => throw new OperationFailure("INVALID_INPUT", "Неподдерживаемый feather_edge тени.")
+    };
     private static void Validate(IDrawingCommand value)
     {
         if(value is ImportCommand or PageCommand or ClipCommand){AssemblyContracts.Validate(value);return;}
@@ -158,7 +344,14 @@ internal static class DrawingContracts
             case StyleCommand style:
                 Ids(style.StaticIds); Check(style.Fill is not null || style.Outline is not null);
                 if (style.Fill is UniformFill fill) Color(fill.Color);
+                if (style.Fill is FountainFill fountain) ValidateFountain(fountain);
                 if (style.Outline is UniformOutline outline) { Color(outline.Color); OperationContracts.Dimension(outline.WidthMm); }
+                break;
+            case TransparencyCommand transparency:
+                ValidateTransparency(transparency);
+                break;
+            case DropShadowCommand shadow:
+                ValidateDropShadow(shadow);
                 break;
             case CreateLayerCommand create: Id(create.PageId); Name(create.Name); break;
             case RenameLayerCommand rename: Id(rename.LayerId); Name(rename.Name); break;

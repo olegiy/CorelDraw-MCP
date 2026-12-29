@@ -63,8 +63,7 @@
     }
   ],
   "postchecks": [
-    "corel_inspect_document",
-    "corel_preview"
+    "corel_inspect_document"
   ],
   "limitations": [
     "Перед apply заменить нулевой revision точным layout_revision dry_run, проверить unplaced=[] и сохранить порядок ID/параметры. Это shelf bounding-box раскладка без поворотов и фигурного nesting."

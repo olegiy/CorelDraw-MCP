@@ -79,8 +79,9 @@ const executor = {
       if (process.argv.includes('--smoke-retained_gms'))
         return { ok: false, error: { code: 'UNEXPECTED_LEGACY_CLEANUP', message: 'Historical cleanup evidence retained', applied: true },
           cleanup: { ...cleanup, project_name: 'CorelMcp_fixture_historical', project_retained: true } };
-      if (process.argv.includes('--smoke-drawing_failure'))
-        return { ok: false, error: { code: 'DRAWING_FAILED', message: 'Synthetic drawing failure', applied: true }, cleanup };
+      if (process.argv.includes('--smoke-drawing_failure') || process.argv.includes('--smoke-drawing_partial'))
+        return { ok: false, error: { code: 'DRAWING_FAILED', message: 'Synthetic drawing failure',
+          applied: process.argv.includes('--smoke-drawing_partial') }, cleanup };
       const observedCleanup = process.argv.includes('--smoke-cleanup_failure')
         ? { completed: false, errors: [{ stage: 'restore', message: 'Synthetic cleanup failure' }] } : cleanup;
       const shape = { static_id: 2000 + documents.findIndex(doc => doc.document_id === args.document_id),

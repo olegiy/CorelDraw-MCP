@@ -15,14 +15,16 @@ from .owned_stdio import identity_alive, process_identity, release_marker
 
 
 def is_elevated():
+    """True when the host runs with administrator rights. Allowed, and reported."""
     return sys.platform == "win32" and bool(ctypes.windll.shell32.IsUserAnAdmin())
 
 
 def preflight(directory):
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12):
         raise AgentError("PLATFORM_UNSUPPORTED", "Нужны Windows и Python 3.12.", 503)
-    if is_elevated():
-        raise AgentError("ELEVATION_DENIED", "Запуск панели с правами администратора запрещён.", 403)
+    # Elevated starts are allowed by the owner's decision: the storage guard accepts
+    # the administrator-owned files Windows creates, while the data directory itself
+    # stays private to the current user. Nothing else changes at this level.
     assert_no_links(Path(directory))
 
 

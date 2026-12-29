@@ -100,14 +100,17 @@ class CorelMcp:
         return result.structuredContent
 
     def _result(self, operation, report, *, images=(), is_error=False):
+        status = report.get("status")
+        outcome = status if status in {"succeeded", "failed", "unknown"} else "failed"
         applied = report.get("error", {}).get("applied")
         if not isinstance(applied, bool):
             value = report.get("result")
             applied = value.get("applied") if isinstance(value, dict) else None
         if not isinstance(applied, bool):
-            applied = None
-        status = report.get("status")
-        outcome = status if status in {"succeeded", "failed", "unknown"} else "failed"
+            # A failed call without a job never reached a Corel worker, so no
+            # document effect could have been applied. Keep the explicit false
+            # instead of leaving the runtime to treat cleanup as unproven.
+            applied = False if outcome == "failed" and report.get("job_id") is None else None
         return OperationResult(operation_id=operation.operation_id, job_id=report.get("job_id"),
             outcome=outcome, report=report, applied=applied, cleanup=report.get("cleanup"),
             images=images, isError=is_error)
@@ -125,7 +128,8 @@ class CorelMcp:
         job_id = report["job_id"]
         monitoring, delay = "healthy", self.poll_interval
         await self._emit(operation, report, callback, is_error=bool(response and response.isError))
-        preview = operation.tool == "corel_preview"
+        preview = operation.tool == "corel_preview" or (
+            operation.tool == "corel_analyze_cdr" and "bitmap_ref" in operation.arguments)
         while report["status"] in {"running", "timed_out"} or (preview and report["status"] == "succeeded"):
             terminal_preview = preview and report["status"] == "succeeded"
             try:

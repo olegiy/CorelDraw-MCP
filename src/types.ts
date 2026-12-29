@@ -64,8 +64,21 @@ export interface Job {
   versions?: Record<string, string>;
   details_pruned?: boolean;
   pruned_inventory?: { token: string; bytes: number };
+  // Admission policy: only remote non-readOnly mutations need explicit recovery before the next edit.
+  scope?: 'mutate' | 'read_only' | 'local';
+  // Minimal local recovery index; never includes drawing text or layout contents.
+  document_id?: string;
+  page_id?: string;
+  page_index?: number;
+  resolution?: JobResolution;
   // Historical report metadata only; new jobs never generate permissions.
   tool_policy?: Record<string, unknown>;
+}
+export interface JobResolution {
+  kind: 'explicit_review';
+  at: string;
+  note: string;
+  acknowledged_by_job_id?: string;
 }
 export interface Executor {
   readonly backend?: 'csharp';

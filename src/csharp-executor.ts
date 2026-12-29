@@ -6,8 +6,9 @@ import * as z from 'zod';
 import { VERSION } from './version.js';
 import { encodeProtocolJson, JsonLineDecoder } from './worker-protocol.js';
 import { postprocessWorkerResult } from './worker-results.js';
+import { JOB_ID_RE } from './job-id.js';
 
-const jobId = z.string().regex(/^(?:[a-f0-9-]{36}|req-[a-f0-9]{64})$/);
+const jobId = z.string().regex(JOB_ID_RE);
 const readySchema = z.strictObject({
   type: z.literal('ready'), protocol_version: z.literal(1), worker_version: z.literal(VERSION),
   runtime: z.string().regex(/^\.NET 10\./), architecture: z.literal('x64'),

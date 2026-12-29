@@ -43,7 +43,17 @@ try {
     check(isDeepStrictEqual(contract.enums, enums), `enum values mismatch ${name}`);
   }
   check(skill.includes('references/tools.md') && skill.includes('corel_create_shapes'), 'skill does not link public tools');
-  for (const file of ['batch.json', 'create-geometry.json', 'text-unicode.json', 'fill-outline.json', 'duplicate-offset.json', 'layer-group.json', 'boolean-shapes.json', 'curve-nodes.json', 'transforms.json', 'production.json', 'layout.json', 'import-assembly.json']) {
+  // The C# worker keeps its own copy of the export format list; both must stay equal.
+  const workerContracts = join(root, 'worker/CorelMcp.Worker/Operations/OperationContracts.cs');
+  const formats = toolDefinitions.corel_export?.schema.shape.format?.options;
+  if (existsSync(workerContracts) && Array.isArray(formats)) {
+    const list = readFileSync(workerContracts, 'utf8').match(/export\.Format is not \(([^)]*)\)/)?.[1];
+    check(list !== undefined, 'worker export format list is not recognisable');
+    const worker = new Set([...(list ?? '').matchAll(/"([a-z]+)"/g)].map(match => match[1]));
+    check(isDeepStrictEqual([...worker].sort(), [...formats].sort()),
+      `export formats differ: mcp ${formats.join(',')} vs worker ${[...worker].join(',')}`);
+  }
+  for (const file of ['batch.json', 'cdr-copy.json', 'create-geometry.json', 'text-unicode.json', 'fill-outline.json', 'fountain-fill.json', 'transparency-shadow.json', 'duplicate-offset.json', 'layer-group.json', 'boolean-shapes.json', 'curve-nodes.json', 'transforms.json', 'production.json', 'layout.json', 'import-assembly.json']) {
     check(existsSync(join(root, 'skills/coreldraw-automation/examples', file)), `missing recipe ${file}`);
     check(recipes.includes(file), `recipe ${file} is not documented`);
     if (existsSync(join(root, 'skills/coreldraw-automation/examples', file))) {

@@ -63,3 +63,26 @@ def test_inherited_private_children_are_accepted(tmp_path):
     (root / 'assets').mkdir()
     (root / 'assets' / 'fixture.txt').write_text('fixture')
     module.ensure_private(root)
+
+
+def test_administrator_access_to_descendant_is_still_refused(tmp_path):
+    import win32con
+    import win32security
+    module = implementation('storage_acl')
+    root = tmp_path / 'private'
+    module.ensure_private(root)
+    child = root / 'history.sqlite3'
+    child.write_bytes(b'preserve history')
+    admin = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
+    descriptor = win32security.GetNamedSecurityInfo(str(child), win32security.SE_FILE_OBJECT,
+        win32security.DACL_SECURITY_INFORMATION)
+    acl = descriptor.GetSecurityDescriptorDacl()
+    acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_READ, admin)
+    win32security.SetNamedSecurityInfo(str(child), win32security.SE_FILE_OBJECT,
+        win32security.DACL_SECURITY_INFORMATION, None, None, acl, None)
+    try:
+        with pytest.raises(AgentError) as caught:
+            module.ensure_private(root)
+        assert caught.value.code == 'STORAGE_ACL_UNSAFE'
+    finally:
+        child.unlink()

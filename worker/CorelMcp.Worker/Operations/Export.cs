@@ -5,17 +5,19 @@ namespace CorelMcp.Worker.Operations;
 internal static class Export
 {
     public static object Preview(OperationContext context, PreviewArguments args)
-        => Execute(context, "png", args.ResolveTarget(), args.PageIndex, Path.Combine(context.Request.RunDirectory, "preview.png"), 96, args.MaxSize, null);
+        => Execute(context, "png", args.ResolveTarget(), args.PageIndex, Path.Combine(context.Request.RunDirectory, "preview.png"), 96, args.MaxSize, null, args);
     public static object Execute(OperationContext context, ExportArguments args)
     {
         var format = args.Format switch { "jpeg" => "jpg", "tif" => "tiff", _ => args.Format };
         return Execute(context, format, args.Range, args.PageIndex, Documents.OutputPath(args.Path, format), args.Dpi, null, args);
     }
-    private static object Execute(OperationContext context, string format, string range, int? pageIndex, string destination, int dpi, int? maxSize, ExportArguments? args)
+    private static object Execute(OperationContext context, string format, string range, int? pageIndex, string destination, int dpi, int? maxSize, ExportArguments? args, PreviewArguments? preview = null)
     {
         context.Stage("exporting");
         var doc = context.Target!.Document;
         var page = context.Registry.Page(context.Target, context.Scope, pageIndex);
+        var frame = preview?.FrameStaticId is int id ? ShapeTraversal.Resolve(context, page, [id]).Single() : null;
+        var previewInfo = Dto.Of();
         if (range == "selection" && page.Index != context.Track(doc.ActivePage).Index)
             throw new OperationFailure("SELECTION_PAGE_MISMATCH", "Экспорт выделения требует текущую страницу документа.");
         var selection = context.Track(doc.SelectionRange);
@@ -82,6 +84,7 @@ internal static class Export
             {
                 double width = range == "selection" ? selection.SizeWidth : page.SizeWidth;
                 double height = range == "selection" ? selection.SizeHeight : page.SizeHeight;
+                if (frame is not null) frame.GetBoundingBox(out _, out _, out width, out height, false);
                 if (!double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) throw new OperationFailure("EMPTY_EXPORT_AREA", "Область экспорта должна иметь положительные размеры.");
                 int pixelWidth, pixelHeight;
                 if (maxSize is not null)
@@ -99,12 +102,18 @@ internal static class Export
                 var type = format switch { "jpg" => VGCore.cdrFilter.cdrJPEG, "tiff" => VGCore.cdrFilter.cdrTIFF, _ => VGCore.cdrFilter.cdrPNG };
                 var imageType = args?.ColorMode == "cmyk" ? VGCore.cdrImageType.cdrCMYKColorImage : VGCore.cdrImageType.cdrRGBColorImage;
                 var compression = format == "tiff" && args?.TiffCompression != "none" ? VGCore.cdrCompressionType.cdrCompressionLZW : VGCore.cdrCompressionType.cdrCompressionNone;
-                var area = range == "page" ? exportScope.Track(page.BoundingBox) : null;
+                var area = frame is not null ? exportScope.Track(frame.BoundingBox)
+                    : range == "page" ? exportScope.Track(page.BoundingBox) : null;
                 var filter = exportScope.Track(exportDocument.ExportBitmap(temporaryPath, type, exportRange, imageType, pixelWidth, pixelHeight, dpi, dpi,
                     VGCore.cdrAntiAliasingType.cdrNormalAntiAliasing, false, format == "tiff" && args?.Transparent == true,
                     UseColorProfile: args?.UseDocumentProfile ?? true, Compression: compression, ExportArea: area));
                 if (format == "jpg") { ExportFilterTypes.Require(filter, "daede201-0cb9-11d4-b6b4-009027575a12"); ((IJpgExportOptions)filter).Compression = args?.JpegCompression ?? 80; }
                 filter.Finish();
+                if (preview is not null)
+                {
+                    var mm = context.App.ConvertUnits(1, doc.Unit, VGCore.cdrUnit.cdrMillimeter);
+                    previewInfo = PreviewComparison.Inspect(context.Request.RunDirectory, temporaryPath, preview, width * mm, height * mm);
+                }
             }
             if (!pdfCaptured) exportScope.Dispose();
             if (!File.Exists(temporaryPath) || new FileInfo(temporaryPath).Length == 0) throw new OperationFailure("EXPORT_NOT_CREATED", "CorelDRAW не создал непустой файл экспорта.");
@@ -112,6 +121,9 @@ internal static class Export
             if (File.Exists(destination)) File.Replace(temporaryPath, destination, null); else File.Move(temporaryPath, destination);
             context.Artifacts.Add(destination);
             var result=Dto.Of(("path", destination), ("bytes", new FileInfo(destination).Length), ("format", format), ("range", range));
+            foreach (var pair in previewInfo) result[pair.Key] = pair.Value;
+            if (previewInfo.TryGetValue("difference_path", out var difference) && difference is string artifact)
+                context.Artifacts.Add(artifact);
             if(format=="svg")
             {
                 using var reader=File.OpenText(destination);var fidelity=ExportFidelity.AnalyzeSvg(reader);result["fidelity"]=fidelity.Status;

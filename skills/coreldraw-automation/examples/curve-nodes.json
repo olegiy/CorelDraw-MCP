@@ -28,8 +28,7 @@
     }
   ],
   "postchecks": [
-    "corel_inspect_document",
-    "corel_preview"
+    "corel_inspect_document"
   ],
   "limitations": [
     "expected_revision из примера заменить точным geometry_revision предыдущего inspect; нули являются только структурным примером и не разрешают изменение.",

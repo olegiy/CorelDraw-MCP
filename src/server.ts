@@ -1,13 +1,12 @@
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { closeSync, fstatSync, openSync, readSync, lstatSync } from 'node:fs';
-import { relative, isAbsolute } from 'node:path';
 import { JobManager } from './jobs.js';
 import { AutomationFailure, type Arguments } from './types.js';
 import { getJobSchema, guideSchema, listArtifactsSchema, toolDefinitions } from './tools.js';
 import { guide, guideTopics, readGuide } from './guides.js';
 import { LocalOperations } from './local-operations.js';
 import { VERSION } from './version.js';
-import { assertNoLinks } from './artifacts.js';
+import { assertInside, assertNoLinks } from './artifacts.js';
 
 function response(data: object, failed = false): CallToolResult {
   return {
@@ -46,10 +45,8 @@ function logTail(path: string, limit: number): object {
   }
 }
 function safeJobLog(job: { log_path: string; run_directory: string }, limit: number): object {
-  const rel = relative(job.run_directory, job.log_path);
-  if (isAbsolute(rel) || rel === '..' || rel.startsWith('..\\') || rel.startsWith('../'))
-    return { log_tail: [], log_error: 'Журнал находится вне каталога задания.' };
   try {
+    assertInside(job.run_directory, job.log_path, 'LOG_OUTSIDE', 'Журнал находится вне каталога задания.');
     assertNoLinks(job.log_path);
   } catch (error) {
     return { log_tail: [], log_error: error instanceof Error ? error.message : String(error) };
@@ -62,7 +59,7 @@ export function createServer(jobs: JobManager): McpServer {
     { name: 'coreldraw', version: VERSION },
     {
       instructions:
-        'Локальная автоматизация CorelDRAW 27. Прочитайте corel_guide. COM-операции возвращают job_id: опрашивайте corel_get_job. После timed_out/unknown повтор запрещён. succeeded с cleanup.completed=false означает выполненное действие с проблемой восстановления; оно не требует повтора. Доступны только готовые типизированные операции; произвольный код не исполняется.',
+        'Локальная автоматизация CorelDRAW 27. Прочитайте corel_guide. COM-операции возвращают job_id: опрашивайте corel_get_job. После timed_out/unknown повтор запрещён. unknown также означает cleanup.completed=false или error.applied=true/неизвестно: исход частичный или небезопасный, автоматический повтор запрещён. Неразобранный running/timed_out/unknown/failed без error.applied=false блокирует новые правки даже с новым request_id; чтение отчётов и readOnly-инструменты доступны. После проверки состояния явный разбор выполняет corel_acknowledge_outcome; он не меняет исход и не повторяет операцию. Доступны только готовые типизированные операции; произвольный код не исполняется.',
     },
   );
   for (const [name, definition] of Object.entries(toolDefinitions)) {
@@ -76,15 +73,16 @@ export function createServer(jobs: JobManager): McpServer {
           readOnlyHint: definition.readOnly,
           destructiveHint: definition.destructive ?? false,
           idempotentHint: !definition.readOnly,
-          openWorldHint: name === 'corel_import',
+          openWorldHint: name === 'corel_import' || name === 'corel_analyze_cdr',
         },
       },
       async (args: Arguments) => {
         try {
           const parsed = definition.schema.parse(args);
+          if (name === 'corel_list_macros') return response(local.listMacros());
           const job = definition.local
             ? jobs.submitLocal(name, parsed, (accepted) => local.run(name, parsed, accepted))
-            : jobs.submit(name, parsed);
+            : jobs.submit(name, parsed, { readOnly: definition.readOnly });
           return response(
             job,
             job.status === 'failed' || job.status === 'unknown' || job.cleanup?.completed === false,
@@ -99,7 +97,7 @@ export function createServer(jobs: JobManager): McpServer {
     'corel_get_job',
     {
       description:
-        'Прочитать сохранённый отчёт задания без вызова CorelDRAW, даже если исполнитель занят. Статусы: running, timed_out (исполнитель ещё занят), succeeded, failed или unknown. Для готового PNG-превью укажите include_preview=true.',
+        'Прочитать сохранённый отчёт задания без вызова CorelDRAW, даже если исполнитель занят. Статусы: running, timed_out (исполнитель ещё занят), succeeded, failed или unknown. Для готового превью или запрошенного изображения из CDR укажите include_preview=true.',
       inputSchema: getJobSchema,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
@@ -110,18 +108,13 @@ export function createServer(jobs: JobManager): McpServer {
           { ...job, ...(!job.details_pruned ? safeJobLog(job, args.log_lines) : {}) },
           job.status === 'failed' || job.status === 'unknown' || job.cleanup?.completed === false,
         );
-        if (args.include_preview && job.status === 'succeeded' && job.tool === 'corel_preview') {
+        if (args.include_preview && job.status === 'succeeded'
+          && (job.tool === 'corel_preview' || job.tool === 'corel_analyze_cdr')) {
           const path = (job.result as { path?: string })?.path;
-          if (path) {
-            const rel = relative(job.run_directory, path);
-            if (
-              isAbsolute(rel) ||
-              rel === '..' ||
-              rel.startsWith('..\\') ||
-              rel.startsWith('../') ||
-              !job.artifacts.includes(path)
-            )
+          if (typeof path === 'string') {
+            if (!job.artifacts.includes(path))
               throw new AutomationFailure('PREVIEW_INVALID_PATH', 'Превью находится вне каталога задания.');
+            assertInside(job.run_directory, path, 'PREVIEW_INVALID_PATH', 'Превью находится вне каталога задания.');
             assertNoLinks(path);
             if (!lstatSync(path).isFile())
               throw new AutomationFailure('PREVIEW_INVALID_FILE', 'Превью должно быть обычным файлом.');
@@ -139,7 +132,8 @@ export function createServer(jobs: JobManager): McpServer {
               }
               if (fstatSync(file).size !== info.size)
                 throw new AutomationFailure('PREVIEW_INVALID_FILE', 'Размер превью изменился во время чтения.');
-              result.content.push({ type: 'image', mimeType: 'image/png', data: buffer.toString('base64') });
+              const mimeType = job.tool === 'corel_analyze_cdr' && path.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+              result.content.push({ type: 'image', mimeType, data: buffer.toString('base64') });
             } finally {
               closeSync(file);
             }

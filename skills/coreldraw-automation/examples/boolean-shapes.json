@@ -47,8 +47,7 @@
     }
   ],
   "postchecks": [
-    "corel_inspect_document",
-    "corel_preview"
+    "corel_inspect_document"
   ],
   "limitations": [
     "Перед каждым шагом получить актуальные ID; пример сохраняет оба исходника. trim: LEFT вырезает RIGHT."

@@ -29,7 +29,7 @@ test('settings remains modal on vault failure and Escape clears credentials', as
   await expect(page.getByLabel('API key', { exact: true })).toHaveValue('');
 });
 
-test('minimal profile sends no permission fields and explains automatic previews', async ({ page }) => {
+test('minimal profile sends no permission fields and explains on-demand previews', async ({ page }) => {
   let saved: { profile: Record<string, unknown> } | null = null;
   await page.route('**/api/v1/**', route => {
     if (route.request().method() === 'PUT') { saved = route.request().postDataJSON(); return route.fulfill({ json: saved!.profile }); }
@@ -39,7 +39,7 @@ test('minimal profile sends no permission fields and explains automatic previews
   await page.getByRole('button', { name: 'Настройки модели' }).click();
   await page.getByLabel('Модель', { exact: true }).fill('vision-test');
   await expect(page.getByRole('dialog').getByRole('checkbox')).toHaveCount(0);
-  await expect(page.getByRole('dialog')).toContainText('PNG-превью передаются модели автоматически');
+  await expect(page.getByRole('dialog')).toContainText('PNG-превью создаётся только по явной просьбе пользователя');
   await page.getByRole('button', { name: 'Сохранить в Credential Manager' }).click();
   await expect.poll(() => saved?.profile.model).toBe('vision-test');
   expect(saved!.profile).not.toHaveProperty('context_approved');

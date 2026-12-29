@@ -23,7 +23,7 @@ async def test_typed_drawing_is_allowed_without_confirmation(policy, context):
     assert operation.corel_request_id == f"web:{operation.operation_id}"
     assert operation.arguments["document_id"] == context.document_id
     assert operation.arguments["deadline_seconds"] == 600
-    assert operation.required_postchecks == ("corel_inspect_document", "corel_preview")
+    assert operation.required_postchecks == ("corel_inspect_document",)
 
 
 async def test_export_replaces_destination_without_content_approval(policy, context, tmp_path):
@@ -154,9 +154,9 @@ async def test_removed_overwrite_argument_is_rejected(policy, context, tmp_path,
     assert caught.value.status == 422
 
 
-async def test_new_operations_are_version_three_and_version_one_is_evidence_only(policy, context):
+async def test_new_operations_are_version_four_and_old_versions_are_evidence_only(policy, context):
     operation = await policy.prepare('corel_edit_text', drawing_arguments('fixture'), context)
-    assert operation.policy_version == 3
+    assert operation.policy_version == 4
     old = operation.model_copy(update={'policy_version': 1})
     old = old.model_copy(update={'digest': policy.operation_digest(old)})
     assert (await policy.classify(old, context)).decision == 'deny'
