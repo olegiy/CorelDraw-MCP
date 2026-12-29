@@ -1,0 +1,135 @@
+using System;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using DrawingPoint = System.Drawing.Point;
+
+namespace PrintHub;
+
+public partial class WidgetWindow : Window
+{
+    internal event Action? OpenRequested;
+    internal event Action<DrawingPoint>? Moved;
+    internal event Action? GripReleased;
+    internal bool IsGripping { get; private set; }
+    private DrawingPoint pointerStart;
+    private readonly Brush glass;
+    private readonly DispatcherTimer gripTimer;
+
+    public WidgetWindow()
+    {
+        InitializeComponent();
+        glass = Rim.Fill;
+        gripTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        gripTimer.Tick += TrackGrip;
+        Closed += (_, _) => gripTimer.Stop();
+    }
+
+    private void ActivatePanel(object sender, RoutedEventArgs args) => OpenRequested?.Invoke();
+
+    private void StartGrip(object sender, MouseButtonEventArgs args)
+    {
+        pointerStart = Desktop.Cursor;
+        IsGripping = true;
+        gripTimer.Start();
+        args.Handled = true;
+    }
+
+    private void TrackGrip(object? sender, EventArgs args)
+    {
+        if (!Desktop.LeftButtonDown)
+        {
+            gripTimer.Stop();
+            IsGripping = false;
+            GripReleased?.Invoke();
+            return;
+        }
+        var current = Desktop.Cursor;
+        Moved?.Invoke(new DrawingPoint(current.X - pointerStart.X, current.Y - pointerStart.Y));
+    }
+
+    internal void Render(DemoOrders demo, DemoPreferences preferences)
+    {
+        var state = demo.State;
+        bool compact = preferences.Diameter == 44;
+        var progress = Presentation.Progress(demo.Done, demo.Total);
+        string amount = demo.Amount?.ToString("N0", CultureInfo.GetCultureInfo("ru-RU")) + " ₽";
+        var ink = new SolidColorBrush((Color)ColorConverter.ConvertFromString(state switch
+        {
+            HubViewState.Intake => "#1463CF",
+            HubViewState.Analysis => "#6550CD",
+            HubViewState.Review => "#A45218",
+            HubViewState.Calculation => "#067D87",
+            HubViewState.Complete => "#13784E",
+            HubViewState.Questions => "#985900",
+            HubViewState.Error => "#BA3154",
+            _ => "#61769E"
+        }));
+        Ring.Stroke = ink;
+        Ring.Opacity = state == HubViewState.Analysis ? .25 : .85;
+        Ring.StrokeDashArray = state == HubViewState.Intake ? new DoubleCollection([2, 2]) : null;
+        Rim.Opacity = preferences.Opaque ? 1 : .9;
+        Rim.Fill = preferences.Opaque ? new SolidColorBrush(Color.FromRgb(237, 243, 255)) : glass;
+
+        Arc.Data = state == HubViewState.Analysis && progress is > 0 and < 100
+            ? ProgressArc(progress.Value) : null;
+        Arc.Stroke = ink;
+        if (state == HubViewState.Analysis && progress == 100)
+            Ring.Opacity = 1;
+
+        Metric.Text = state switch
+        {
+            HubViewState.Analysis when !compact && progress.HasValue => $"{progress}%",
+            HubViewState.Calculation when !compact => "14,25",
+            HubViewState.Complete when !compact && demo.Amount.HasValue && amount.Length <= 9 => amount,
+            HubViewState.Questions => "?",
+            _ => ""
+        };
+        Metric.FontSize = state switch { HubViewState.Complete => 14, HubViewState.Questions => 38, _ => 25 };
+        Unit.Text = state == HubViewState.Calculation && !compact ? "м²" : "";
+        Unit.Visibility = Unit.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Metric.Visibility = Metric.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Logo.Visibility = state == HubViewState.Idle ? Visibility.Visible : Visibility.Collapsed;
+
+        string? glyph = state switch
+        {
+            HubViewState.Intake => "M17 3 L17 21 M10 14 L17 21 24 14 M3 22 L3 31 31 31 31 22",
+            HubViewState.Analysis when Metric.Text.Length == 0 => "M5 28 L5 20 M16 28 L16 13 M27 28 L27 4",
+            HubViewState.Review => "M23 15 L23 3 6 3 6 27 13 27 M27 26 L34 33 M29 21 A8 8 0 1 1 13 21 A8 8 0 1 1 29 21",
+            HubViewState.Calculation when compact => "M4 4 L30 4 30 30 4 30Z M4 13 L30 13 M13 13 L13 30 M22 13 L22 30 M4 22 L30 22",
+            HubViewState.Complete when demo.Amount.HasValue => "M4 18 L13 27 31 7",
+            HubViewState.Error => "M6 6 L28 28 M28 6 L6 28",
+            _ => null
+        };
+        StateIcon.Data = glyph is null ? null : Geometry.Parse(glyph);
+        StateIcon.Stroke = ink;
+        StateIcon.Width = StateIcon.Height = state == HubViewState.Complete && Metric.Text.Length > 0 ? 17 : 32;
+        StateIcon.Visibility = glyph is null ? Visibility.Collapsed : Visibility.Visible;
+
+        int count = state == HubViewState.Questions ? demo.Questions : demo.Pending.Count;
+        Badge.Visibility = !compact && count > 0 && state is HubViewState.Questions or HubViewState.Analysis
+            ? Visibility.Visible : Visibility.Collapsed;
+        Badge.Background = ink;
+        BadgeText.Text = count > 9 ? "9+" : count.ToString(CultureInfo.InvariantCulture);
+        string detail = state switch
+        {
+            HubViewState.Analysis when progress.HasValue => $" · {progress}% · очередь {demo.Pending.Count}",
+            HubViewState.Complete when demo.Amount.HasValue => $" · {amount}",
+            HubViewState.Questions => $" · {demo.Questions} вопроса",
+            HubViewState.Calculation => " · 14,25 м²",
+            _ => ""
+        };
+        Launcher.ToolTip = $"{DemoOrders.Labels[(int)state]}{detail} · Демо";
+        System.Windows.Automation.AutomationProperties.SetName(Launcher, $"Открыть панель · {Launcher.ToolTip}");
+    }
+
+    private static Geometry ProgressArc(int progress)
+    {
+        double angle = 2 * Math.PI * progress / 100;
+        var end = new Point(48 + 42 * Math.Sin(angle), 48 - 42 * Math.Cos(angle));
+        var arc = new ArcSegment(end, new Size(42, 42), 0, progress > 50, SweepDirection.Clockwise, true);
+        return new PathGeometry([new PathFigure(new Point(48, 6), [arc], false)]);
+    }
+}
