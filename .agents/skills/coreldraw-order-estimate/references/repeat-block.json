@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "kind": "блок",
+      "width": 1000, "height": 500, "placed": 1, "quantity": 3,
+      "material": "матовая плёнка", "cut": "да",
+      "layout": { "preparedPage": true, "regular": true, "sharedMarks": false },
+      "products": [
+        { "id": "лист-1-серия-А", "width": 50, "height": 50, "placed": 100 }
+      ]
+    }
+  ]
+}
