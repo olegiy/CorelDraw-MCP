@@ -42,11 +42,22 @@ powershell -NoProfile -File scripts/Install-CorelMcp.ps1
 установка панели не запускает CorelDRAW и не регистрирует Codex автоматически.
 [Запуск](docs/launch-and-use.md), [краткая памятка](docs/quick-start.md).
 
-## 43 инструмента
+## Подключение Kilo Code, Cline и Codex
+
+[Установка из исходников, настройка MCP и проверка изображений](docs/mcp-clients.md)
+
+## Чтение CDR с диска и правка копии
+
+[Перенос на другой компьютер, подготовка TraceDraw и два теста](docs/tracedraw.md).
+Команда `corel_analyze_cdr` возвращает компактный JSON. Для правок в CorelDRAW
+передайте в `corel_open_document` хеш исходника и путь новой копии.
+Без дополнительного CLI обычные операции CorelDRAW работают как прежде.
+
+## 45 инструментов
 
 | Группа | Возможности |
 | --- | --- |
-| Документы | status, inspect, create/open/save/close точного документа |
+| Документы | analyze_cdr, status, inspect, create/open/save/close точного документа |
 | Тестовые VBA-макросы | list_macros, run_macro для одного проверенного GMS. [Подготовка и проверка](docs/duplicate-demo.md) |
 | Рисование | create_shapes, transform, duplicate, style, layers, group, boolean, create_text, convert_to_curves |
 | Производство | inspect/create/edit curve, find/edit text, preflight |

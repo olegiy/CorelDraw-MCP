@@ -164,10 +164,12 @@ async def test_background_drawing_executes_and_postchecks_without_confirmation(r
 async def test_failed_drawing_is_not_repaired_or_retried(runtime, store):
     provider, cmd = await configure(runtime, store, [completion("corel_edit_text", **drawing_arguments("fail")), completion()])
     run = await runtime.start(cmd)
-    assert (await wait_run(store, run.id)).status == "failed"
+    # A failed mutation with applied=true is unsafe, including after publishing a copy.
+    assert (await wait_run(store, run.id)).status == "uncertain"
     assert len(provider.histories) == 1 and len(calls(store, "corel_edit_text")) == 1
     operations = await store.get_operations(run.id)
     assert operations[0]["result"]["applied"] is True
+    assert operations[0]["result"]["outcome"] == "unknown"
 
 
 async def test_stop_during_model_wait_cancels_only_model_not_com(runtime, store):

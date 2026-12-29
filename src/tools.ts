@@ -43,6 +43,27 @@ const shapeIds = z
   .refine((ids) => new Set(ids).size === ids.length, 'StaticID не должны повторяться.');
 const offset = z.number().int().min(0).max(10000000).default(0);
 export const jobIdSchema = z.string().regex(JOB_ID_RE, 'Нужен точный job_id.');
+const cdrPath = absolutePath.refine(
+  value => /^[a-z]:[\\/]/i.test(value) && !/[:*?"<>|\x00-\x1f]/.test(value.slice(2)) && /\.cdr$/i.test(value),
+  'Нужен путь к CDR на локальном диске Windows.',
+);
+const sourceHash = z.string().regex(/^[0-9a-f]{64}$/, 'Нужен source_sha256 из анализа CDR.');
+export const analyzeCdrSchema = z.strictObject({
+  path: cdrPath,
+  source_sha256: sourceHash.optional(),
+  detail: z.enum(['summary', 'objects', 'spans']).default('summary'),
+  page_index: pageIndex.optional(),
+  layer_name: z.string().min(1).max(256).optional(),
+  object_type: z.string().regex(/^[a-z_]{1,48}$/).optional(),
+  query: z.string().min(1).max(512).optional(),
+  include_hidden: z.boolean().default(false),
+  offset,
+  limit: z.number().int().min(1).max(100).default(30),
+  bitmap_ref: z.string().regex(/^td:[1-9]\d{0,6}$/).optional(),
+  ...deadline,
+}).refine(args => !args.bitmap_ref || args.source_sha256,
+  'Для получения изображения укажите source_sha256 файла из предыдущего анализа.');
+
 export interface Definition {
   schema: z.ZodType<Arguments>;
   description: string;
@@ -54,6 +75,11 @@ export interface Definition {
 export const toolDefinitions: Record<string, Definition> = {
   ...drawingToolDefinitions,
   ...batchToolDefinitions,
+  corel_analyze_cdr: {
+    schema: analyzeCdrSchema,
+    readOnly: true,
+    description: 'Прочитать CDR с диска через TraceDraw без COM. summary — сводка, objects — объекты и текст, spans — оформление фрагментов. Фильтры page_index, layer_name, object_type, query. Для изображения по запросу укажите bitmap_ref и source_sha256. Ссылки td: действуют только для этого снимка. Для правок откройте копию через corel_open_document и получите StaticID из corel_inspect_document. Возвращает job_id.',
+  },
   corel_list_macros: {
     schema: z.strictObject({}),
     readOnly: true,
@@ -107,9 +133,13 @@ export const toolDefinitions: Record<string, Definition> = {
     description: 'Создать несохранённый документ в миллиметрах и вернуть document_id через задание.',
   },
   corel_open_document: {
-    schema: z.strictObject({ ...request, path: absolutePath, ...deadline }),
+    schema: z.strictObject({
+      ...request, path: absolutePath, source_sha256: sourceHash.optional(), copy_to: cdrPath.optional(), ...deadline,
+    }).refine(args => (args.copy_to === undefined && args.source_sha256 === undefined)
+      || (args.copy_to !== undefined && args.source_sha256 !== undefined && cdrPath.safeParse(args.path).success),
+    'Для рабочей копии одновременно укажите локальный CDR, source_sha256 и copy_to.'),
     readOnly: false,
-    description: 'Открыть CDR и получить document_id. Возвращает job_id.',
+    description: 'Открыть CDR и получить document_id. Для правок по анализу передайте source_sha256 и новый путь copy_to вместе. CorelDRAW откроет проверенную копию. Возвращает job_id.',
   },
   corel_save_document: {
     schema: z.strictObject({
@@ -214,16 +244,20 @@ export const toolDefinitions: Record<string, Definition> = {
       page_index: pageIndex.optional(),
       target: z.enum(['page', 'selection']).optional(),
       range: z.enum(['page', 'selection']).optional(),
+      frame_static_id: z.number().int().positive().max(2147483647).optional(),
+      compare_job_id: z.string().uuid().optional(),
       max_size: z.number().int().min(64).max(2400).default(1200),
       ...deadline,
     })
       .superRefine((args, ctx) => {
+        if (args.frame_static_id !== undefined && (!args.page_index || (args.target ?? args.range) === 'selection'))
+          ctx.addIssue({ code: 'custom', path: ['frame_static_id'], message: 'Укажите страницу и StaticID рамки без выделения.' });
         if (args.target !== undefined && args.range !== undefined && args.target !== args.range)
           ctx.addIssue({ code: 'custom', path: ['target'], message: 'target и legacy range должны совпадать.' });
       })
       .transform((args) => ({ ...args, target: args.target ?? args.range ?? 'page' })),
     readOnly: true,
-    description: 'PNG-превью страницы или выделения (`target=page|selection`). Только по явной просьбе пользователя: не вызывать автоматически после рисования, проверки, сохранения или экспорта. Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ. Получить изображение через corel_get_job.',
+    description: 'PNG-превью страницы или выделения (`target=page|selection`). Для области по рамке укажите frame_static_id и page_index при target=page. Для сравнения укажите compare_job_id предыдущего превью и тот же max_size. Только по явной просьбе пользователя: не вызывать автоматически после рисования, проверки, сохранения или экспорта. Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ. Получить изображение через corel_get_job.',
   },
   corel_describe_api: {
     schema: z

@@ -2,6 +2,12 @@
 
 TypeScript MCP → CSharpExecutor → JSON Lines → C# STA/message loop → CorelDRAW 27.
 Python host и React UI используют тот же каталог готовых операций и не вызывают COM.
+Чтение с диска через `corel_analyze_cdr` проходит внутри JobManager без COM.
+Node проверяет CLI, создаёт снимок CDR, запускает фиксированную конвертацию в TDRAW,
+фильтрует JSON и удаляет временные файлы. Ссылки `td:` локальны для снимка.
+В режиме копии `corel_open_document` проверяет SHA-256 в C# до публикации файла
+и открывает его в CorelDRAW. Правки используют штатный STA и реальные StaticID.
+См. [проверку из чистой папки](tracedraw.md).
 Версия 0.3.0 не имеет PowerShell COM/VBA backend или активного observer-процесса.
 
 ## Выполнение

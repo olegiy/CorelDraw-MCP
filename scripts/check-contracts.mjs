@@ -53,7 +53,7 @@ try {
     check(isDeepStrictEqual([...worker].sort(), [...formats].sort()),
       `export formats differ: mcp ${formats.join(',')} vs worker ${[...worker].join(',')}`);
   }
-  for (const file of ['batch.json', 'create-geometry.json', 'text-unicode.json', 'fill-outline.json', 'fountain-fill.json', 'transparency-shadow.json', 'duplicate-offset.json', 'layer-group.json', 'boolean-shapes.json', 'curve-nodes.json', 'transforms.json', 'production.json', 'layout.json', 'import-assembly.json']) {
+  for (const file of ['batch.json', 'cdr-copy.json', 'create-geometry.json', 'text-unicode.json', 'fill-outline.json', 'fountain-fill.json', 'transparency-shadow.json', 'duplicate-offset.json', 'layer-group.json', 'boolean-shapes.json', 'curve-nodes.json', 'transforms.json', 'production.json', 'layout.json', 'import-assembly.json']) {
     check(existsSync(join(root, 'skills/coreldraw-automation/examples', file)), `missing recipe ${file}`);
     check(recipes.includes(file), `recipe ${file} is not documented`);
     if (existsSync(join(root, 'skills/coreldraw-automation/examples', file))) {

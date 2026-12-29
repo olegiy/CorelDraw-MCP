@@ -8,6 +8,7 @@ import { AutomationFailure, type Arguments, type Executor, type Job, type JobRes
 import { assertNoLinks } from './artifacts.js';
 import { isJobId } from './job-id.js';
 import { toolDefinitions } from './tools.js';
+import { analyzeCdr } from './cdr-analysis.js';
 import { VERSION } from './version.js';
 import { mergeObserverSummary, safeObserverSummary } from './historical-reports.js';
 
@@ -156,6 +157,17 @@ export class JobManager {
     assertNoLinks(this.root);
     if (this.closing) throw new AutomationFailure('SHUTTING_DOWN', 'Сервер завершает работу.');
     const readOnly = options.readOnly === true;
+    if (tool === 'corel_preview' && typeof args.compare_job_id === 'string') {
+      const previous = this.get(args.compare_job_id);
+      const result = previous.result as Record<string, unknown> | undefined;
+      const path = join(this.root, args.compare_job_id, 'preview.png');
+      if (previous.job_id !== args.compare_job_id || previous.tool !== 'corel_preview' ||
+          previous.status !== 'succeeded' || previous.cleanup?.completed !== true || previous.details_pruned ||
+          result?.path !== path || !previous.artifacts.includes(path) || typeof result.png_sha256 !== 'string' ||
+          typeof result.width_mm !== 'number' || typeof result.height_mm !== 'number')
+        throw new AutomationFailure('INVALID_PREVIEW_REFERENCE', 'Нужно готовое превью CorelDRAW с размерами и контрольной суммой.');
+      args = { ...args, reference: { sha256: result.png_sha256, width_mm: result.width_mm, height_mm: result.height_mm } };
+    }
     const requestId = typeof args.request_id === 'string' ? args.request_id : undefined;
     const fingerprint = digest(canonical({ tool, args }));
     const jobId = requestId ? `req-${digest(requestId)}` : randomUUID();
@@ -335,13 +347,14 @@ export class JobManager {
       job.warnings.push('Срок истёк. COM-вызов ещё может выполняться; не повторяйте операцию.');
       this.record(job, 'Срок истёк; исполнитель остаётся занят.');
     }, deadline);
+    const progress = (stage: string) => {
+      job.stage = stage;
+      this.record(job, stage);
+    };
     void Promise.resolve()
-      .then(() =>
-        this.executor.run(job, args, (stage) => {
-          job.stage = stage;
-          this.record(job, stage);
-        }),
-      )
+      .then(() => tool === 'corel_analyze_cdr'
+        ? analyzeCdr(job, args, progress)
+        : this.executor.run(job, args, progress))
       .then((result) => {
         const cleanupIncomplete = result.cleanup?.completed === false;
         const outcomeUnsafe =

@@ -1986,6 +1986,14 @@
     },
     {
       "interface": "IVGShape",
+      "member": "get_BoundingBox",
+      "clr_signature": "VGCore.Rect get_BoundingBox()",
+      "sdk_url": "https://community.coreldraw.com/sdk/api/draw/27/p/ivgshape.boundingbox?lang=cs",
+      "live_status": "verified_visual_preview",
+      "parameters": []
+    },
+    {
+      "interface": "IVGShape",
       "member": "GetBoundingBox",
       "clr_signature": "Void GetBoundingBox(Double ByRef, Double ByRef, Double ByRef, Double ByRef, Boolean)",
       "parameters": [

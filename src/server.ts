@@ -73,7 +73,7 @@ export function createServer(jobs: JobManager): McpServer {
           readOnlyHint: definition.readOnly,
           destructiveHint: definition.destructive ?? false,
           idempotentHint: !definition.readOnly,
-          openWorldHint: name === 'corel_import',
+          openWorldHint: name === 'corel_import' || name === 'corel_analyze_cdr',
         },
       },
       async (args: Arguments) => {
@@ -97,7 +97,7 @@ export function createServer(jobs: JobManager): McpServer {
     'corel_get_job',
     {
       description:
-        'Прочитать сохранённый отчёт задания без вызова CorelDRAW, даже если исполнитель занят. Статусы: running, timed_out (исполнитель ещё занят), succeeded, failed или unknown. Для готового PNG-превью укажите include_preview=true.',
+        'Прочитать сохранённый отчёт задания без вызова CorelDRAW, даже если исполнитель занят. Статусы: running, timed_out (исполнитель ещё занят), succeeded, failed или unknown. Для готового превью или запрошенного изображения из CDR укажите include_preview=true.',
       inputSchema: getJobSchema,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
@@ -108,9 +108,10 @@ export function createServer(jobs: JobManager): McpServer {
           { ...job, ...(!job.details_pruned ? safeJobLog(job, args.log_lines) : {}) },
           job.status === 'failed' || job.status === 'unknown' || job.cleanup?.completed === false,
         );
-        if (args.include_preview && job.status === 'succeeded' && job.tool === 'corel_preview') {
+        if (args.include_preview && job.status === 'succeeded'
+          && (job.tool === 'corel_preview' || job.tool === 'corel_analyze_cdr')) {
           const path = (job.result as { path?: string })?.path;
-          if (path) {
+          if (typeof path === 'string') {
             if (!job.artifacts.includes(path))
               throw new AutomationFailure('PREVIEW_INVALID_PATH', 'Превью находится вне каталога задания.');
             assertInside(job.run_directory, path, 'PREVIEW_INVALID_PATH', 'Превью находится вне каталога задания.');
@@ -131,7 +132,8 @@ export function createServer(jobs: JobManager): McpServer {
               }
               if (fstatSync(file).size !== info.size)
                 throw new AutomationFailure('PREVIEW_INVALID_FILE', 'Размер превью изменился во время чтения.');
-              result.content.push({ type: 'image', mimeType: 'image/png', data: buffer.toString('base64') });
+              const mimeType = job.tool === 'corel_analyze_cdr' && path.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+              result.content.push({ type: 'image', mimeType, data: buffer.toString('base64') });
             } finally {
               closeSync(file);
             }

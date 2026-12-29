@@ -2,7 +2,7 @@
 
 Сервер возвращает `job_id` сразу после принятия вызова. Для результата вызывайте `corel_get_job(job_id, wait_seconds=20)`. Опрос читает сохранённый отчёт и не обращается к CorelDRAW. `include_preview=true` прикрепляет готовый PNG только для задания `corel_preview`. Для preview допустимы `target=page|selection` (псевдоним `range` сохраняется для совместимости); в режиме selection выделение должно быть непустым. `corel_preview` создаёт превью только по явной просьбе пользователя; не вызывайте его автоматически после рисования или проверки. Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ.
 
-Сервер публикует 44 инструмента. Единственный backend — C# STA; запуск VBA поддерживается для фиксированного тестового GMS.
+Сервер публикует 45 инструментов. За COM отвечает C# STA. Для чтения CDR с диска можно отдельно подготовить TraceDraw CLI 0.64.1.
 Инструменты доступны без разрешительного config и подтверждений.
 Старый `%LOCALAPPDATA%\CorelDrawMcp\config.json` не читается, не изменяется и
 не удаляется; прежний `tool_policy` остаётся только историческими данными.
@@ -45,11 +45,12 @@
 | `corel_run_macro` | `duplicate_demo` создаёт от 1 до 1000 копий одной фигуры верхнего уровня. Требуется проверенный тестовый GMS. Отчёт возвращает ID копий по фактическому состоянию страницы. |
 | `corel_inspect_document` | `document_id`; страница, `offset`/`limit` до 500, `recursive`, `max_depth` 1–32, `max_visited`, фильтры имени/типа/`static_ids`, `include_text`, `text_limit`. Возвращает DFS-объекты с `parent_static_id`, bounds в мм, rotation, appearance, reference point, выделение и причины усечения. |
 | `corel_create_document` | `request_id`, размеры `width_mm`/`height_mm` (по умолчанию 210×297), новый `document_id`. |
-| `corel_open_document` | `request_id`, абсолютный путь к `.cdr`; уже открытый файл возвращает его текущий ID. |
+| `corel_analyze_cdr` | Локальный `path`, режим `detail`, фильтры `query`, `page_index`, `layer_name`, `object_type`, `include_hidden`, порции `offset` и `limit`. Изображение требует `bitmap_ref` и `source_sha256`, затем `corel_get_job(include_preview=true)`. |
+| `corel_open_document` | `request_id`, абсолютный путь `path` к `.cdr`. Для новой копии добавьте `copy_to` и `source_sha256` вместе. Без этой пары уже открытый файл возвращает текущий ID. |
 | `corel_save_document` | `request_id`, `document_id`, необязательный абсолютный `path`; существующее назначение заменяется автоматически. |
 | `corel_close_document` | `request_id`, `document_id`, `discard_changes=false`; закрывает документ, приложение не закрывает. |
 | `corel_export` | `request_id`, `document_id`, путь, `format`: `png`, `pdf`, `svg`, `jpg`, `tiff`, `ai`, `eps`, `dxf`, `plt`; `range=page|selection|document`. Документ целиком доступен только для PDF, выделение — кроме PDF. JPG допускает RGB/CMYK и сжатие 0–100; TIFF — RGB/CMYK, `lzw|none`, `transparent` и профиль документа; AI/EPS — `text_mode=preserve|curves`. PNG ограничен 40 МП. |
-| `corel_preview` | `document_id`, `range=page|selection`, `max_size` 64–2400 (по умолчанию 1200); PNG сохраняется в каталоге задания. Только по явной просьбе пользователя, не автоматически. |
+| `corel_preview` | `document_id`, `target=page` или `selection`, `max_size` 64–2400. Для рамки задайте `frame_static_id` и `page_index`. Для сравнения — `compare_job_id` предыдущего превью. PNG и карта отличий сохраняются в каталоге задания. Только по явной просьбе пользователя. |
 | `corel_describe_api` | `kind=types|members|enum`, для `members`/`enum` — имя, `filter`, `offset`, `limit` до 200; отражение IDispatch/ITypeInfo API 27 без выражений, вызовов и getter-цепочек. |
 | `corel_measure_shapes` | `document_id`, текущая или заданная страница, `static_ids` либо проверенное выделение, `tolerance_mm` 0.001–1 (по умолчанию 0.01). Возвращает размеры объектов, aggregate minimum-area rectangle и `dimension_error_mm ≤ 2*tolerance_mm`. |
 | `corel_add_note` | Локальная запись `lesson|limitation|idea`, `text` до 4000 символов, необязательно `job_id`. Запись помечена `verified=false`, не исполняется и не изменяет скилл. |
@@ -165,11 +166,12 @@ placements/unplaced/layout_revision, сохраняя исходник. Apply т
   "corel_run_macro": "Запустить проверенный VBA-макрос duplicate_demo для одной фигуры. Возвращает job_id.",
   "corel_inspect_document": "Ограниченная инспекция страницы и групп: StaticID, родитель, габариты, оформление, выделение. Текст только include_text=true. Возвращает job_id.",
   "corel_create_document": "Создать несохранённый документ в миллиметрах и вернуть document_id через задание.",
-  "corel_open_document": "Открыть CDR и получить document_id. Возвращает job_id.",
+  "corel_analyze_cdr": "Прочитать CDR с диска через TraceDraw без COM. summary — сводка, objects — объекты и текст, spans — оформление фрагментов. Фильтры page_index, layer_name, object_type, query. Для изображения по запросу укажите bitmap_ref и source_sha256. Ссылки td: действуют только для этого снимка. Для правок откройте копию через corel_open_document и получите StaticID из corel_inspect_document. Возвращает job_id.",
+  "corel_open_document": "Открыть CDR и получить document_id. Для правок по анализу передайте source_sha256 и новый путь copy_to вместе. CorelDRAW откроет проверенную копию. Возвращает job_id.",
   "corel_save_document": "Сохранить точный CDR; существующий файл назначения заменяется автоматически. Возвращает job_id.",
   "corel_close_document": "Закрыть точный документ; CorelDRAW не закрывается. Возвращает job_id.",
   "corel_export": "Экспорт PNG/PDF/SVG/JPEG/TIFF/AI/EPS/DXF/PLT через промежуточный файл с автоматической заменой назначения. Возвращает job_id.",
-  "corel_preview": "PNG-превью страницы или выделения (`target=page|selection`). Только по явной просьбе пользователя: не вызывать автоматически после рисования, проверки, сохранения или экспорта. Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ. Получить изображение через corel_get_job.",
+  "corel_preview": "PNG-превью страницы или выделения (`target=page|selection`). Для области по рамке укажите frame_static_id и page_index при target=page. Для сравнения укажите compare_job_id предыдущего превью и тот же max_size. Только по явной просьбе пользователя: не вызывать автоматически после рисования, проверки, сохранения или экспорта. Если предложить превью вопросом «Нужно превью?» как необязательное примечание, ожидание ответа не останавливает и не задерживает рисование; отсутствие ответа 10 секунд = отказ. Получить изображение через corel_get_job.",
   "corel_describe_api": "Метаданные установленного API 27; выражения и вызовы запрещены. Возвращает job_id.",
   "corel_measure_shapes": "Измерить векторные фигуры или выделение: минимальная ширина и прямоугольник по объектам и набору. Возвращает job_id.",
   "corel_add_note": "Локально сохранить непроверенную находку. Текст не исполняется и не меняет скилл.",
@@ -219,6 +221,7 @@ legacy range, затем page; отдельного schema-default для target
 {"tool":"corel_run_macro","required":["request_id","document_id","page_index","macro_id","static_ids","parameters"],"defaults":{"deadline_seconds":600},"enums":{}}
 {"tool":"corel_inspect_document","required":["document_id"],"defaults":{"offset":0,"limit":100,"recursive":false,"max_depth":8,"max_visited":10000,"include_text":false,"text_limit":1000,"deadline_seconds":600},"enums":{}}
 {"tool":"corel_create_document","required":["request_id"],"defaults":{"width_mm":210,"height_mm":297,"deadline_seconds":600},"enums":{}}
+{"tool":"corel_analyze_cdr","required":["path"],"defaults":{"detail":"summary","include_hidden":false,"offset":0,"limit":30,"deadline_seconds":600},"enums":{"detail":["summary","objects","spans"]}}
 {"tool":"corel_open_document","required":["request_id","path"],"defaults":{"deadline_seconds":600},"enums":{}}
 {"tool":"corel_save_document","required":["request_id","document_id"],"defaults":{"deadline_seconds":600},"enums":{}}
 {"tool":"corel_close_document","required":["request_id","document_id"],"defaults":{"discard_changes":false,"deadline_seconds":600},"enums":{}}

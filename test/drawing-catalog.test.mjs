@@ -19,7 +19,8 @@ for (const backend of [undefined, 'csharp']) {
     await server.connect(serverTransport); await client.connect(clientTransport);
     t.after(async () => { await client.close(); await server.close(); });
     const list = (await client.listTools()).tools;
-    assert.equal(list.length, 44);
+    assert.equal(list.length, 45);
+    assert.equal(list.find(tool => tool.name === 'corel_analyze_cdr').annotations.readOnlyHint, true);
     assert.equal(list.some(tool => tool.name === 'corel_acknowledge_outcome' && tool.annotations?.destructiveHint === true), true);
     assert.equal(list.some(tool => tool.name === 'corel_list_macros'), true);
     assert.equal(list.some(tool => tool.name === 'corel_run_macro'), true);

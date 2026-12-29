@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "title": "Замена веса в отдельной копии CDR",
+  "preconditions": [
+    "Подготовить TraceDraw CLI. Указать локальный исходный CDR и свободный путь новой копии в существующей папке.",
+    "После каждого шага опрашивать corel_get_job до подтверждённого успеха с cleanup.completed=true. Заменить нули на source_sha256 из шага 1, все ID на фактические и каждый request_id на новый UUID."
+  ],
+  "steps": [
+    {
+      "tool": "corel_analyze_cdr",
+      "arguments": {
+        "path": "C:\\Макеты\\Образец.cdr",
+        "detail": "spans",
+        "query": "200 г"
+      }
+    },
+    {
+      "tool": "corel_open_document",
+      "arguments": {
+        "request_id": "<новый UUID>",
+        "path": "C:\\Макеты\\Образец.cdr",
+        "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "copy_to": "C:\\Макеты\\Копия.cdr"
+      }
+    },
+    {
+      "tool": "corel_inspect_document",
+      "arguments": {
+        "document_id": "<document_id копии>",
+        "page_index": 1,
+        "include_text": true
+      }
+    },
+    {
+      "tool": "corel_edit_text",
+      "arguments": {
+        "request_id": "<новый UUID>",
+        "document_id": "<document_id копии>",
+        "page_index": 1,
+        "static_ids": [
+          1001
+        ],
+        "action": "replace_literal",
+        "old": "200 г",
+        "new": "500 г",
+        "case_sensitive": true
+      }
+    },
+    {
+      "tool": "corel_inspect_document",
+      "arguments": {
+        "document_id": "<document_id копии>",
+        "page_index": 1,
+        "include_text": true
+      }
+    },
+    {
+      "tool": "corel_save_document",
+      "arguments": {
+        "request_id": "<новый UUID>",
+        "document_id": "<document_id копии>"
+      }
+    }
+  ],
+  "limitations": [
+    "Сверить путь, объект и StaticID через inspect до правки. Ссылка td: действует только в TraceDraw. При неоднозначности остановиться.",
+    "Сверить замену и оформление до сохранения. Проверить CutContour в CorelDRAW отдельно."
+  ],
+  "postchecks": [
+    "corel_inspect_document"
+  ]
+}

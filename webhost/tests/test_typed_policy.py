@@ -155,6 +155,27 @@ async def test_import_hash_size_and_identity_are_bound_by_host_and_rechecked(typ
         assert caught.value.code == 'BINDING_OVERRIDE'
 
 
+async def test_disk_analysis_and_verified_copy_respect_file_identity(typed_policy, binding, tmp_path):
+    source = tmp_path / 'пример.cdr'
+    source.write_bytes(b'fixture')
+    destination = tmp_path / 'копия.cdr'
+    context = binding.model_copy(update={'document_id': None, 'new_document': True})
+    args = {'path': str(source)}
+    analysis = await typed_policy.prepare('corel_analyze_cdr', args, context)
+    assert analysis.corel_request_id is None and not analysis.required_postchecks
+    assert 'document_id' not in analysis.arguments
+    assert analysis.arguments['source_sha256'] == hashlib.sha256(source.read_bytes()).hexdigest()
+    copy = {**args, 'source_sha256': analysis.arguments['source_sha256'], 'copy_to': str(destination)}
+    op = await typed_policy.prepare('corel_open_document', copy, context)
+    assert (await typed_policy.classify(op, context)).decision == 'allow'
+    destination.touch()
+    assert (await typed_policy.classify(op, context)).decision == 'deny'
+    source.write_bytes(b'changed')
+    assert (await typed_policy.classify(analysis, context)).decision == 'deny'
+    with pytest.raises(AgentError, match='CDR'):
+        await typed_policy.prepare('corel_open_document', copy, context)
+
+
 async def test_old_prepared_code_is_readable_but_denied_even_with_current_digest(typed_policy, binding):
     from corel_agent.contracts import PreparedOperation
     operation = PreparedOperation(operation_id=new_id(), run_id=binding.run_id, tool='corel_execute_vba',

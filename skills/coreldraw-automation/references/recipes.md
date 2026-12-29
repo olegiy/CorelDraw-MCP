@@ -4,6 +4,7 @@
 
 | Файл | Сценарий |
 | --- | --- |
+| [cdr-copy.json](../examples/cdr-copy.json) | Найти текст на диске через TraceDraw, сверить копию, заменить вес в CorelDRAW и сохранить |
 | [batch.json](../examples/batch.json) | Пакет до 1000 фигур/надписей, затем индивидуальное изменение; только hybrid |
 | [boolean-shapes.json](../examples/boolean-shapes.json) | Булевы операции |
 | [create-geometry.json](../examples/create-geometry.json) | Создание геометрии |

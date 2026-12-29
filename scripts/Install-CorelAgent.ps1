@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch] $WithTraceDraw)
+$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $hostRoot = Join-Path $root 'webhost'
 $venv = Join-Path $hostRoot '.venv'
@@ -9,6 +10,7 @@ if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v24\.\d+\.\d+$') { throw '�
 if ($LASTEXITCODE -ne 0) { throw 'Проверка прежних заданий/владельцев не пройдена; установка не начата.' }
 & node (Join-Path $PSScriptRoot 'worker-package.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'Готовый комплект C#-исполнителя не подтверждён; установка не начата.' }
+if ($WithTraceDraw) { & (Join-Path $PSScriptRoot 'Setup-TraceDraw.ps1') }
 if (-not (Test-Path -LiteralPath $venv)) {
     & py -3.12 -m venv $venv
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать Python 3.12 venv.' }

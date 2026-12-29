@@ -128,7 +128,8 @@ class CorelMcp:
         job_id = report["job_id"]
         monitoring, delay = "healthy", self.poll_interval
         await self._emit(operation, report, callback, is_error=bool(response and response.isError))
-        preview = operation.tool == "corel_preview"
+        preview = operation.tool == "corel_preview" or (
+            operation.tool == "corel_analyze_cdr" and "bitmap_ref" in operation.arguments)
         while report["status"] in {"running", "timed_out"} or (preview and report["status"] == "succeeded"):
             terminal_preview = preview and report["status"] == "succeeded"
             try:

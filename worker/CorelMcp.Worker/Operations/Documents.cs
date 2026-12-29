@@ -41,11 +41,62 @@ internal static class Documents
         var path = Path.GetFullPath(args.Path);
         if (!File.Exists(path) || !string.Equals(Path.GetExtension(path), ".cdr", StringComparison.OrdinalIgnoreCase))
             throw new OperationFailure("CDR_NOT_FOUND", "Нужен существующий файл .cdr.");
-        var entry = context.Registry.Sync(context.App, context.Scope).FirstOrDefault(item => string.Equals(item.Document.FullFileName, path, StringComparison.OrdinalIgnoreCase));
+        var target = args.CopyTo is null ? path : Path.GetFullPath(args.CopyTo);
+        var entry = context.Registry.Sync(context.App, context.Scope).FirstOrDefault(item => string.Equals(item.Document.FullFileName, target, StringComparison.OrdinalIgnoreCase));
+        if (args.CopyTo is not null)
+        {
+            if (entry is not null) throw new OperationFailure("DOCUMENT_ALREADY_OPEN", "Путь копии уже открыт в CorelDRAW.");
+            context.Stage("verifying_cdr_copy");
+            CreateVerifiedCopy(path, target, args.SourceSha256!, context.Mutating);
+            context.RecordMutation([], []);
+            context.Artifacts.Add(target);
+            context.Stage("opening_document");
+        }
         context.Mutating();
         if (entry is not null) entry.Document.Activate();
-        else entry = context.Registry.Register(context.App, context.Scope, context.Track(context.App.OpenDocument(path)));
+        else entry = context.Registry.Register(context.App, context.Scope, context.Track(context.App.OpenDocument(target)));
+        if (args.CopyTo is not null && !string.Equals(entry.Document.FullFileName, target, StringComparison.OrdinalIgnoreCase))
+            throw new OperationFailure("COPY_BINDING_UNKNOWN", "CorelDRAW не подтвердил точный путь открытой копии.");
         return context.Registry.Info(entry, context.Scope);
+    }
+
+    internal static void CreateVerifiedCopy(string source, string destination, string expected, Action beforePublish)
+    {
+        foreach (var path in new[] { source, destination })
+        {
+            if (new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Network)
+                throw new OperationFailure("INPUT_NOT_LOCAL", "Для копии нужны локальные пути CDR.");
+            WorkerArtifacts.EnsureDirectory(Path.GetDirectoryName(path)!);
+        }
+        if (File.Exists(destination) || Directory.Exists(destination))
+            throw new OperationFailure("COPY_EXISTS", "Для копии нужен новый путь CDR.");
+        if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+            throw new OperationFailure("UNSAFE_INPUT_PATH", "Файл CDR не должен быть ссылкой.");
+        using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length is <= 0 or > 256L * 1024 * 1024)
+            throw new OperationFailure("CDR_SIZE", "Нужен непустой CDR до 256 МиБ.");
+        var part = Path.Combine(Path.GetDirectoryName(destination)!, $".corelmcp-{Guid.NewGuid():N}.part");
+        bool owned = false;
+        try
+        {
+            using (var output = new FileStream(part, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                owned = true;
+                input.CopyTo(output);
+                output.Flush(true);
+                output.Position = 0;
+                var hash = System.Security.Cryptography.SHA256.HashData(output);
+                if (Convert.ToHexStringLower(hash) != expected)
+                    throw new OperationFailure("CDR_CHANGED", "CDR изменился после анализа. Проверьте свежий снимок.");
+            }
+            beforePublish();
+            File.Move(part, destination, overwrite: false);
+            owned = false;
+        }
+        finally
+        {
+            if (owned) File.Delete(part);
+        }
     }
     public static object Save(OperationContext context, SaveDocumentArguments args)
     {

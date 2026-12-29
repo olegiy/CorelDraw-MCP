@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
-param([switch] $Uninstall, [switch] $SkipBuild)
+param([switch] $Uninstall, [switch] $SkipBuild, [switch] $WithTraceDraw)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $projectRoot
@@ -18,6 +18,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Ошибка установки фиксированных зависимостей.' }
         & npm.cmd run build
         if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки TypeScript.' }
+    }
+    if ($WithTraceDraw -and -not $Uninstall) {
+        & (Join-Path $PSScriptRoot 'Setup-TraceDraw.ps1')
     }
     $installArgs = @((Join-Path $PSScriptRoot 'install-codex.mjs'))
     if ($Uninstall) { $installArgs += '--uninstall' }
