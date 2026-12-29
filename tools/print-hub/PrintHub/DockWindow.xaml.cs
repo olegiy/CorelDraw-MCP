@@ -15,6 +15,7 @@ public partial class DockWindow : Window
     private readonly DemoPreferences preferences;
     private readonly bool demoMode;
     private bool rendering;
+    private bool analysisActive;
 
     internal event Action? DismissRequested;
     internal event Action? PinRequested;
@@ -22,6 +23,8 @@ public partial class DockWindow : Window
     internal event Action? AddRequested;
     internal event Action<string[]>? FilesDropped;
     internal event Action<string>? RemoveRequested;
+    internal event Action<QueueOrder>? AnalysisRequested;
+    internal event Action? ExitRequested;
 
     internal DockWindow(DemoOrders demo, DemoPreferences preferences, bool demoMode)
     {
@@ -35,10 +38,10 @@ public partial class DockWindow : Window
             AddButton.Content = "＋ Добавить демозаказ";
         else
         {
-            ModeLabel.Text = "Локальная очередь · без анализа";
+            ModeLabel.Text = "Локальная очередь CDR";
             DemoPicker.Visibility = DemoTotal.Visibility = AutoRun.Visibility = Queue.Visibility =
                 QuestionsTab.Visibility = HistoryTab.Visibility = Visibility.Collapsed;
-            RealQueue.Visibility = RemoveButton.Visibility = Visibility.Visible;
+            RealQueue.Visibility = RemoveButton.Visibility = AnalyzeButton.Visibility = Visibility.Visible;
         }
     }
 
@@ -94,15 +97,43 @@ public partial class DockWindow : Window
     internal void ShowOrders(QueueContents contents)
     {
         var selected = (RealQueue.SelectedItem as OrderRow)?.Order.OrderId;
-        var rows = contents.Orders.Select(order => new OrderRow(order, $"{SourceName(order.Paths[0])} · {order.Paths.Count} · {StatusLabel(order.Status)}")).ToArray();
+        var rows = contents.Orders.Select(ToRow).ToArray();
         RealQueue.ItemsSource = rows;
         RealQueue.SelectedItem = rows.FirstOrDefault(row => row.Order.OrderId == selected) ?? rows.FirstOrDefault();
         PendingCount.Text = rows.Length.ToString(CultureInfo.InvariantCulture);
-        ModeLabel.Text = contents.UnreadableDrafts.Count == 0 ? "Локальная очередь · без анализа" :
+        ModeLabel.Text = contents.UnreadableDrafts.Count == 0 ? "Локальная очередь CDR" :
             $"Не удалось прочитать черновики: {contents.UnreadableDrafts.Count}";
         ModeLabel.ToolTip = contents.UnreadableDrafts.Count == 0 ? null : string.Join("\n", contents.UnreadableDrafts);
         RenderOrder();
     }
+
+    private static OrderRow ToRow(QueueOrder order) =>
+        new(order, $"{SourceName(order.Paths[0])} · {order.Paths.Count} · {AnalysisLabel(order)}");
+
+    internal void UpdateOrder(QueueOrder order)
+    {
+        var selected = (RealQueue.SelectedItem as OrderRow)?.Order.OrderId;
+        var rows = RealQueue.Items.Cast<OrderRow>().Select(row => row.Order.OrderId == order.OrderId ? ToRow(order) : row).ToArray();
+        RealQueue.ItemsSource = rows;
+        RealQueue.SelectedItem = rows.FirstOrDefault(row => row.Order.OrderId == selected);
+        RenderOrder();
+    }
+
+    internal void SetAnalysisActive(bool active)
+    {
+        analysisActive = active;
+        RenderOrder();
+    }
+
+    private static string AnalysisLabel(QueueOrder order) => order.Analysis?.State switch
+    {
+        CdrAnalysisState.Running => "Анализ CDR",
+        CdrAnalysisState.Analyzed => "CDR прочитаны",
+        CdrAnalysisState.Review => "CDR прочитаны с замечаниями",
+        CdrAnalysisState.Failed => "Анализ остановлен",
+        CdrAnalysisState.Blocked => "Требуется проверка задания MCP",
+        _ => StatusLabel(order.Status)
+    };
 
     private static string SourceName(string source) => Intake.IsUrl(source) ? source : Path.GetFileName(source.TrimEnd('\\', '/'));
 
@@ -119,13 +150,32 @@ public partial class DockWindow : Window
         var order = (RealQueue.SelectedItem as OrderRow)?.Order;
         Status.Text = preferences.Paused ? "Очередь на паузе" : "Черновики заказов";
         OrderName.Text = order is null ? "Очередь пуста" : SourceName(order.Paths[0]);
-        Summary.Text = order is null ? "Добавьте CDR или папку. Оригиналы останутся на месте." : StatusLabel(order.Status);
-        Details.Text = order is null ? "Анализ и расчёт пока не подключены." : string.Join("\n", order.Paths.Concat(order.Questions));
-        Progress.Visibility = Visibility.Collapsed;
-        RemoveButton.IsEnabled = order is not null;
+        var analysis = order?.Analysis;
+        Summary.Text = order is null ? "Добавьте CDR или папку." : analysis?.State == CdrAnalysisState.Running
+            ? $"Прочитано {analysis.Completed} из {order.Paths.Count} файлов" : AnalysisLabel(order);
+        if (analysis?.Files is { Count: > 0 } files)
+            Summary.Text += $"\nСтраниц · {files.Sum(file => file.Pages)}    Объектов · {files.Sum(file => file.Objects)}";
+        var measurements = analysis?.Files?.Select((file, i) =>
+            $"{SourceName(order!.Paths[i])} · страниц {file.Pages} · объектов {file.Objects} · предупреждений {file.Warnings}") ?? [];
+        Details.Text = order is null ? "Сохраните черновик, затем выберите «Анализировать CDR»." :
+            string.Join("\n", order.Paths.Concat(order.Questions).Concat(measurements)
+                .Concat(analysis?.Message is string message ? [message] : [])
+                .Concat(order.ActiveJobId is string jobId ? [$"Задание MCP · {jobId}"] : [])
+                .Concat(order.ResultRefs));
+        Progress.Visibility = analysis?.State == CdrAnalysisState.Running ? Visibility.Visible : Visibility.Collapsed;
+        Progress.Value = order is not null && analysis is not null ? Presentation.Progress(analysis.Completed, order.Paths.Count) ?? 0 : 0;
+        AnalyzeButton.IsEnabled = !analysisActive && !preferences.Paused && order is not null && OrderAnalysis.CanStart(order);
+        AnalyzeButton.Content = analysis?.State == CdrAnalysisState.Failed ? "Анализ новой ревизии" : "Анализировать CDR";
+        RemoveButton.IsEnabled = !analysisActive && order is not null;
     }
 
     private void SelectOrder(object sender, SelectionChangedEventArgs args) => RenderOrder();
+
+    private void AnalyzeOrder(object sender, RoutedEventArgs args)
+    {
+        if (RealQueue.SelectedItem is OrderRow row)
+            AnalysisRequested?.Invoke(row.Order);
+    }
 
     private void RemoveOrder(object sender, RoutedEventArgs args)
     {
@@ -238,5 +288,5 @@ public partial class DockWindow : Window
         Updated?.Invoke();
     }
 
-    private void ExitDemo(object sender, RoutedEventArgs args) => Application.Current.Shutdown();
+    private void ExitDemo(object sender, RoutedEventArgs args) => ExitRequested?.Invoke();
 }

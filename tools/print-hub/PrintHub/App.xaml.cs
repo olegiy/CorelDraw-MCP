@@ -29,9 +29,11 @@ public partial class App : Application
     private DrawingRectangle dragStart;
     private bool dragging;
     private QueueCoordinator queue = null!;
+    private OrderAnalyzer analyzer = null!;
     private FileStream? queueLease;
     private bool demoMode;
     private bool adding;
+    private bool analysisActive;
     private bool checkingWaitingOrders;
     private bool hasWaitingOrders;
     private readonly CancellationTokenSource lifetime = new();
@@ -48,6 +50,7 @@ public partial class App : Application
                 var store = new OrderStore();
                 queueLease = store.OpenWriterLease();
                 queue = new QueueCoordinator(new Intake(), store);
+                analyzer = new OrderAnalyzer(store);
                 demo.Select(HubViewState.Idle);
                 demo.Pending.Clear();
             }
@@ -116,6 +119,7 @@ public partial class App : Application
             ScheduleHide();
         };
         widget.OpenRequested += TogglePanel;
+        widget.Closing += (_, e) => { if (analysisActive) e.Cancel = true; };
         widget.FilesDropped += AddSources;
         widget.Moved += MoveWidget;
         widget.GripReleased += SnapWidget;
@@ -159,6 +163,14 @@ public partial class App : Application
         panel.AddRequested += AddFromDialog;
         panel.FilesDropped += AddSources;
         panel.RemoveRequested += RemoveOrder;
+        panel.AnalysisRequested += AnalyzeOrder;
+        panel.ExitRequested += () =>
+        {
+            if (analysisActive)
+                MessageBox.Show(panel, "Дождитесь окончания чтения CDR. Панель можно скрыть.", "Print Hub");
+            else
+                Shutdown();
+        };
         SystemEvents.DisplaySettingsChanged += DisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged += DesktopPreferenceChanged;
         PlaceWindows();
@@ -171,7 +183,7 @@ public partial class App : Application
         }
         queueTimer.Start();
         if (!demoMode)
-            _ = RefreshOrders();
+            _ = RestoreQueue();
     }
 
     protected override void OnExit(ExitEventArgs args)
@@ -394,9 +406,43 @@ public partial class App : Application
         }
     }
 
+    private async Task RestoreQueue()
+    {
+        try { await analyzer.RecoverAsync(lifetime.Token); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            MessageBox.Show("Не удалось восстановить историю анализа. Проверьте доступ к очереди.", "Print Hub");
+        }
+        await RefreshOrders();
+    }
+
+    private async void AnalyzeOrder(QueueOrder order)
+    {
+        if (demoMode || adding || analysisActive || preferences.Paused)
+            return;
+        analysisActive = true;
+        panel.SetAnalysisActive(true);
+        try
+        {
+            await analyzer.AnalyzeAsync(order, updated => Dispatcher.InvokeAsync(() => panel.UpdateOrder(updated)).Task);
+        }
+        catch (BridgeFailure error) { MessageBox.Show(panel, error.Message, "Print Hub"); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            MessageBox.Show(panel, "Не удалось записать состояние анализа. Проверьте очередь и диагностику.", "Print Hub");
+        }
+        finally
+        {
+            analysisActive = false;
+            panel.SetAnalysisActive(false);
+            await RefreshOrders();
+        }
+    }
+
     private async void RemoveOrder(string orderId)
     {
-        if (adding || MessageBox.Show(panel, "Удалить только черновик? Исходные файлы останутся на месте.",
+        if (adding || analysisActive || MessageBox.Show(panel, "Удалить только черновик? Исходные файлы останутся на месте.",
             "Print Hub", MessageBoxButton.OKCancel) != MessageBoxResult.OK)
             return;
         try

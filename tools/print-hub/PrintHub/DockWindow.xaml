@@ -126,7 +126,10 @@
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                             <ListBox x:Name="RealQueue" DisplayMemberPath="Label" Visibility="Collapsed"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                      SelectionChanged="SelectOrder" AutomationProperties.Name="Очередь черновиков" />
+                            <Button x:Name="AnalyzeButton" Visibility="Collapsed" Content="Анализировать CDR"
+                                    Margin="0,8,0,0" HorizontalAlignment="Left" Click="AnalyzeOrder" />
                             <Button x:Name="RemoveButton" Visibility="Collapsed" Content="Удалить черновик"
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Click="RemoveOrder" />
                         </StackPanel>

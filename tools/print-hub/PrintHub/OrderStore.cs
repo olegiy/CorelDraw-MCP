@@ -18,7 +18,7 @@ public sealed record QueueOrder(
     IReadOnlyList<string> Questions,
     IReadOnlyList<string> ResultRefs,
     DateTimeOffset AddedAt = default,
-    IReadOnlyList<FolderSnapshot>? Folders = null);
+    IReadOnlyList<FolderSnapshot>? Folders = null, OrderAnalysis? Analysis = null);
 
 public sealed record QueueContents(IReadOnlyList<QueueOrder> Orders, IReadOnlyList<string> UnreadableDrafts,
     bool HasWaitingOrders = false);
@@ -34,6 +34,13 @@ public sealed class OrderStore(string? root = null)
     {
         Directory.CreateDirectory(root);
         return new FileStream(Path.Combine(root, "queue.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+    }
+
+    internal string AnalysisDirectory(string orderId, string requestId)
+    {
+        if (!IsOrderId(orderId) || !Guid.TryParseExact(requestId, "N", out _))
+            throw new ArgumentException("Некорректный идентификатор анализа.");
+        return Path.Combine(root, "analysis", orderId, requestId);
     }
 
     public async Task SaveAsync(QueueOrder order, CancellationToken token = default)
