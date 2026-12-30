@@ -18,6 +18,7 @@ public partial class DockWindow : Window
     private bool analysisActive;
     private bool reviewActive;
     private bool updatingRows;
+    private TabItem? tabBeforeSettings;
 
     internal event Action? DismissRequested;
     internal event Action? PinRequested;
@@ -25,6 +26,7 @@ public partial class DockWindow : Window
     internal event Action? AddRequested;
     internal event Action<string[]>? FilesDropped;
     internal event Action<string>? RemoveRequested;
+    internal event Action? ClearRequested;
     internal event Action<QueueOrder>? AnalysisRequested;
     internal event Action<QueueOrder, PositionBinding?, PositionAnswer?, VersionAnswer?>? ReviewRequested;
     internal event Action? ExitRequested;
@@ -48,24 +50,31 @@ public partial class DockWindow : Window
         };
         AllowDrop = !demoMode;
         if (demoMode)
-            AddButton.Content = "＋ Добавить демозаказ";
+            AddButton.ToolTip = "Добавить демозаказ";
         else
         {
             ModeLabel.Text = "Локальная очередь CDR";
             DemoPicker.Visibility = DemoTotal.Visibility = AutoRun.Visibility = Queue.Visibility =
                 QuestionsTab.Visibility = HistoryTab.Visibility = Visibility.Collapsed;
-            RealQueue.Visibility = RemoveButton.Visibility = AnalyzeButton.Visibility = Visibility.Visible;
+            RealQueue.Visibility = RemoveButton.Visibility = AnalyzeButton.Visibility = ClearButton.Visibility = Visibility.Visible;
         }
+        WidgetTransparency.Value = preferences.WidgetTransparency;
+        UpdateTransparencyLabel();
     }
 
     internal bool IsEditing => Draft.IsKeyboardFocusWithin || QuestionReview.IsKeyboardFocusWithin;
-    internal bool SettingsOpen => Settings.Visibility == Visibility.Visible;
+    internal bool SettingsOpen => Tabs.SelectedItem == SettingsTab;
     internal bool HasOpenStatePicker => States.IsDropDownOpen;
 
     internal void Render(bool pinned)
     {
         rendering = true;
-        PinButton.Content = pinned ? "Открепить" : "Закрепить";
+        string pinLabel = pinned ? "Открепить панель" : "Закрепить панель";
+        PinButton.ToolTip = pinLabel;
+        System.Windows.Automation.AutomationProperties.SetName(PinButton, pinLabel);
+        PinIcon.Data = Geometry.Parse(pinned
+            ? "M4 8H16V17H4Z M7 8V5A3 3 0 0 1 13 5V8 M10 11V14"
+            : "M4 8H16V17H4Z M7 8V5A3 3 0 0 1 13 5 M10 11V14");
         PauseButton.Content = (demoMode ? demo.Paused : preferences.Paused) ? "Продолжить" : "Пауза";
         Shell.Background = new SolidColorBrush(preferences.Opaque ? Color.FromRgb(245, 248, 255) : Color.FromArgb(234, 240, 245, 255));
         if (!demoMode)
@@ -108,9 +117,11 @@ public partial class DockWindow : Window
     private sealed record OrderRow(QueueOrder Order, string Label);
     private QueueOrder? SelectedOrder => (RealQueue.SelectedItem as OrderRow)?.Order;
 
-    internal void ShowOrders(QueueContents contents)
+    internal string[] OrderIds => RealQueue.Items.Cast<OrderRow>().Select(row => row.Order.OrderId).ToArray();
+
+    internal void ShowOrders(QueueContents contents, string? preferredId = null)
     {
-        var selected = (RealQueue.SelectedItem as OrderRow)?.Order.OrderId;
+        var selected = preferredId ?? SelectedOrder?.OrderId;
         var rows = contents.Orders.Select(ToRow).ToArray();
         SetRows(rows, rows.FirstOrDefault(row => row.Order.OrderId == selected) ?? rows.FirstOrDefault());
         PendingCount.Text = rows.Length.ToString(CultureInfo.InvariantCulture);
@@ -161,6 +172,17 @@ public partial class DockWindow : Window
             Tabs.SelectedItem = ReviewTab;
     }
 
+    internal void ShowWork() => Tabs.SelectedItem = WorkTab;
+
+    internal void SelectQueueOrder(string orderId) =>
+        RealQueue.SelectedItem = RealQueue.Items.Cast<OrderRow>().FirstOrDefault(row => row.Order.OrderId == orderId);
+
+    internal void ShowNotice(string? message)
+    {
+        Notice.Text = message;
+        Notice.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private static string AnalysisLabel(QueueOrder order) => order.Decision is OrderDecision decision
         ? decision.Questions == 0 ? "Разбор ожидает проверки" : $"Уточнить · {decision.Questions}"
         : order.Analysis?.State switch
@@ -191,12 +213,27 @@ public partial class DockWindow : Window
         var analysis = order?.Analysis;
         Summary.Text = order is null ? "Добавьте CDR или папку." : analysis?.State == CdrAnalysisState.Running
             ? $"Прочитано {analysis.Completed} из {order.Paths.Count} файлов" : AnalysisLabel(order);
+        if (order?.Decision is { } decision)
+        {
+            var positions = decision.Positions.Where(position => position.VersionRole != "assignment").ToArray();
+            if (positions.Length > 0 && positions.All(position => position.OrderArea.HasValue))
+                Summary.Text += $"\nПлощадь заказа · {Area(positions.Sum(position => position.OrderArea!.Value))}";
+            else
+            {
+                int measured = positions.Count(position => position.PrintArea.HasValue);
+                if (measured > 0)
+                    Summary.Text += $"\nИзмерено позиций · {measured} из {positions.Length}. Площадь заказа требует проверки.";
+            }
+        }
         if (analysis?.Files is { Count: > 0 } files)
             Summary.Text += $"\nСтраниц · {files.Sum(file => file.Pages)}    Объектов · {files.Sum(file => file.Objects)}";
         var measurements = analysis?.Files?.Select((file, i) =>
             $"{SourceName(order!.Paths[i])} · страниц {file.Pages} · объектов {file.Objects} · предупреждений {file.Warnings}") ?? [];
-        Details.Text = order is null ? "Сохраните черновик, затем выберите «Анализировать CDR»." :
+        Details.Text = order is null ? "Перетащите CDR на шайбу или нажмите «+»." :
             string.Join("\n", order.Paths.Concat(order.Questions).Concat(measurements)
+                .Concat(order.Decision?.Positions.Where(position => position.VersionRole != "assignment" && position.PrintArea.HasValue)
+                    .Select(position => $"{position.FileName} · стр. {position.Binding.PageIndex} · " +
+                        $"{(position.OrderArea.HasValue ? "площадь заказа" : "по макету")} · {Area(position.OrderArea ?? position.PrintArea!.Value)}") ?? [])
                 .Concat(analysis?.Message is string message ? [message] : [])
                 .Concat(order.ActiveJobId is string jobId ? [$"Задание MCP · {jobId}"] : [])
                 .Concat(order.ResultRefs));
@@ -211,16 +248,21 @@ public partial class DockWindow : Window
         PricingButton.Visibility = order?.Decision is null ? Visibility.Collapsed : Visibility.Visible;
         PricingButton.IsEnabled = !analysisActive && !reviewActive;
         ReviewTab.Visibility = canReview ? Visibility.Visible : Visibility.Collapsed;
-        ReviewTab.Header = order?.Decision is { Questions: > 0 } decision ? $"Уточнить {decision.Questions}" : "Уточнения";
+        ReviewTab.Header = order?.Decision is { Questions: > 0 } review ? $"Уточнить {review.Questions}" : "Уточнения";
         QuestionReview.ShowDecision(order?.Decision);
         if (!canReview && Tabs.SelectedItem == ReviewTab)
             Tabs.SelectedItem = WorkTab;
         RemoveButton.IsEnabled = !analysisActive && !reviewActive && order is not null;
+        ClearButton.IsEnabled = !analysisActive && !reviewActive && RealQueue.HasItems;
     }
+
+    private static string Area(double squareMetres) => squareMetres.ToString("0.######", CultureInfo.GetCultureInfo("ru-RU")) + " м²";
 
     private void SelectOrder(object sender, SelectionChangedEventArgs args)
     {
-        if (!updatingRows) RenderOrder();
+        if (updatingRows) return;
+        ShowNotice(null);
+        RenderOrder();
     }
 
     private void AnalyzeOrder(object sender, RoutedEventArgs args)
@@ -249,6 +291,8 @@ public partial class DockWindow : Window
         if (RealQueue.SelectedItem is OrderRow row)
             RemoveRequested?.Invoke(row.Order.OrderId);
     }
+
+    private void ClearOrders(object sender, RoutedEventArgs args) => ClearRequested?.Invoke();
 
     internal void Reveal(bool right)
     {
@@ -329,14 +373,29 @@ public partial class DockWindow : Window
 
     private void OpenSettings(object sender, RoutedEventArgs args)
     {
-        bool show = !SettingsOpen;
-        Settings.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        Tabs.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        if (SettingsOpen)
+        {
+            Tabs.SelectedItem = tabBeforeSettings is { Visibility: Visibility.Visible } ? tabBeforeSettings : WorkTab;
+            return;
+        }
+        tabBeforeSettings = Tabs.SelectedItem as TabItem;
+        Tabs.SelectedItem = SettingsTab;
         AutoRun.IsChecked = demo.Auto;
         AboveWindows.IsChecked = preferences.Topmost;
         OpaqueBackground.IsChecked = preferences.Opaque;
         EnableMotion.IsChecked = preferences.Motion;
     }
+
+    private void ChangeTransparency(object sender, RoutedPropertyChangedEventArgs<double> args)
+    {
+        if (!IsLoaded || preferences.WidgetTransparency == (int)args.NewValue) return;
+        preferences.WidgetTransparency = (int)args.NewValue;
+        UpdateTransparencyLabel();
+        preferences.Save();
+        Updated?.Invoke();
+    }
+
+    private void UpdateTransparencyLabel() => TransparencyLabel.Text = $"Прозрачность шайбы · {preferences.WidgetTransparency}%";
 
     private void ChangeSettings(object sender, RoutedEventArgs args)
     {

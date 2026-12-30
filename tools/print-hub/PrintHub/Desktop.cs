@@ -44,6 +44,7 @@ internal static class Desktop
     public static Point Cursor => Forms.Cursor.Position;
 
     public static bool LeftButtonDown => (GetAsyncKeyState(1) & 0x8000) != 0;
+    public static bool EscapeDown => (GetAsyncKeyState(0x1B) & 0x8000) != 0;
 
     public static nint Foreground => GetForegroundWindow();
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -65,7 +66,8 @@ public partial class App : Application
             }
         }
         controller = new DockController(preferences.Pinned);
-        widget = new WidgetWindow { AllowDrop = !demoMode };
+        widget = new WidgetWindow { AllowDrop = !demoMode,
+            CanReceiveFiles = () => !demoMode && !adding && !analysisActive && !reviewActive };
         panel = new DockWindow(demo, preferences, demoMode);
         MainWindow = widget;
 
@@ -123,7 +125,7 @@ public partial class App : Application
         };
         widget.OpenRequested += TogglePanel;
         widget.Closing += (_, e) => { if (analysisActive) e.Cancel = true; };
-        widget.FilesDropped += AddSources;
+        widget.FilesDropped += RunWidgetDrop;
         widget.Moved += MoveWidget;
         widget.GripReleased += SnapWidget;
         panel.MouseEnter += (_, _) => leaveTimer.Stop();
@@ -166,6 +168,7 @@ public partial class App : Application
         panel.AddRequested += AddFromDialog;
         panel.FilesDropped += AddSources;
         panel.RemoveRequested += RemoveOrder;
+        panel.ClearRequested += ClearOrders;
         panel.AnalysisRequested += AnalyzeOrder;
         panel.ReviewRequested += ReviewOrder;
         panel.ExitRequested += () =>
@@ -309,10 +312,17 @@ public partial class App : Application
             if (controller.Mode == DockMode.Preview)
                 DismissPanel();
         }
-        Desktop.Move(widget, new DrawingPoint(dragStart.X + offset.X, dragStart.Y + offset.Y));
+        var display = DockController.FindDisplay(Desktop.Displays(), preferences.Display);
+        var work = display.WorkArea;
+        int margin = (int)Math.Round(12 * display.Scale);
+        int x = Math.Abs(offset.X) < 24 * display.Scale ? dragStart.X : dragStart.X + offset.X;
+        int minY = work.Top + margin;
+        int maxY = Math.Max(minY, work.Bottom - margin - dragStart.Height);
+        int y = x == dragStart.X ? Math.Clamp(dragStart.Y + offset.Y, minY, maxY) : dragStart.Y + offset.Y;
+        Desktop.Move(widget, new DrawingPoint(x, y));
     }
 
-    private void SnapWidget()
+    private void SnapWidget(DrawingPoint offset)
     {
         if (!dragging)
             return;
@@ -320,10 +330,12 @@ public partial class App : Application
         var cursor = Desktop.Cursor;
         var display = DockController.FindDisplay(Desktop.Displays(), Desktop.DisplayAt(cursor));
         var work = display.WorkArea;
-        int inset = (int)Math.Round(12 * display.Scale + preferences.Diameter * display.Scale / 2);
+        var edge = DockController.Layout(display, preferences.Right, 0, preferences.Diameter).Widget;
+        double centerY = dragStart.Y + dragStart.Height / 2.0 + offset.Y;
+        int travel = work.Height - 2 * (edge.Top - work.Top) - edge.Height;
         preferences.Display = display.Name;
         preferences.Right = cursor.X >= work.Left + work.Width / 2;
-        preferences.HeightFraction = Math.Clamp((cursor.Y - work.Top - inset) / (double)Math.Max(1, work.Height - 2 * inset), 0, 1);
+        preferences.HeightFraction = Math.Clamp((centerY - edge.Top - edge.Height / 2.0) / Math.Max(1, travel), 0, 1);
         preferences.Save();
         PlaceWindows();
     }
@@ -335,16 +347,16 @@ public partial class App : Application
         adding = true;
         try
         {
-            var choice = MessageBox.Show(panel, "Да: выбрать файлы. Нет: выбрать папки.", "Добавить источники", MessageBoxButton.YesNoCancel);
-            if (choice == MessageBoxResult.No)
+            var choice = new ChoiceWindow(panel, "Выбрать папку или файл", null, "Файл", "Папка");
+            if (choice.ShowDialog() != true)
+                return;
+            if (choice.Choice == 1)
             {
                 var folders = new OpenFolderDialog { Title = "Выбрать папки заказов", Multiselect = true };
                 if (folders.ShowDialog(panel) == true)
-                    await PreviewSources(folders.FolderNames);
+                    await SaveSources(folders.FolderNames, previewMultiple: true);
                 return;
             }
-            if (choice != MessageBoxResult.Yes)
-                return;
             var dialog = new OpenFileDialog
             {
                 Title = "Добавить CDR в Print Hub",
@@ -354,7 +366,7 @@ public partial class App : Application
                 DereferenceLinks = false,
             };
             if (dialog.ShowDialog(panel) == true)
-                await PreviewSources(dialog.FileNames);
+                await SaveSources(dialog.FileNames, previewMultiple: true);
         }
         finally { adding = false; }
     }
@@ -364,27 +376,35 @@ public partial class App : Application
         if (adding || demoMode)
             return;
         adding = true;
-        try { await PreviewSources(paths); }
+        try { await SaveSources(paths, previewMultiple: true); }
         finally { adding = false; }
     }
 
-    private async Task PreviewSources(string[] paths)
+    private async Task<QueueOrder[]> SaveSources(string[] paths, bool previewMultiple)
     {
         if (paths.Length == 0)
-            return;
+            return [];
         if (!panel.IsVisible)
             TogglePanel();
+        panel.ShowWork();
+        panel.ShowNotice("Проверяю источники…");
         try
         {
             var drafts = await queue.PreviewAsync(paths, lifetime.Token);
             if (drafts.Length == 0 || lifetime.IsCancellationRequested)
-                return;
-
-            var preview = new IntakePreview(drafts) { Owner = panel };
-            if (preview.ShowDialog() != true)
-                return;
-            await queue.SaveAsync(preview.Selection, lifetime.Token);
-            await RefreshOrders();
+                return [];
+            IReadOnlyList<Draft> selection = drafts;
+            if (previewMultiple && (drafts.Length > 1 || drafts[0].SourcePaths.Count > 1))
+            {
+                var preview = new IntakePreview(drafts) { Owner = panel };
+                if (preview.ShowDialog() != true)
+                    return [];
+                selection = preview.Selection;
+            }
+            await queue.SaveAsync(selection, lifetime.Token);
+            var contents = await RefreshOrders(preferredId: selection[0].OrderId);
+            var saved = selection.Select(draft => draft.OrderId).ToHashSet(StringComparer.Ordinal);
+            return contents?.Orders.Where(order => saved.Contains(order.OrderId)).ToArray() ?? [];
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -392,15 +412,55 @@ public partial class App : Application
             MessageBox.Show(panel, "Не удалось сохранить все черновики. Проверьте очередь и доступ к хранилищу.", "Print Hub");
             await RefreshOrders();
         }
+        finally { panel.ShowNotice(null); }
+        return [];
     }
 
-    private async Task RefreshOrders(bool background = false)
+    private async void RunWidgetDrop(string[] paths, DropAction action)
+    {
+        if (demoMode || adding || analysisActive || reviewActive) return;
+        adding = true;
+        QueueOrder? firstReviewed = null;
+        try
+        {
+            var orders = await SaveSources(paths, previewMultiple: false);
+            if (action == DropAction.Queue || orders.Length == 0) return;
+            if (preferences.Paused)
+            {
+                panel.ShowNotice("Заказ добавлен. Возобновите очередь для анализа.");
+                return;
+            }
+            foreach (var order in orders)
+            {
+                if (preferences.Paused) break;
+                if (!OrderAnalysis.CanStart(order)) continue;
+                var analyzed = await AnalyzeOrderAsync(order);
+                if (OrderDecision.CanReview(analyzed))
+                {
+                    var reviewed = await ReviewOrderAsync(analyzed!, null, null, null, showQuestions: false);
+                    firstReviewed ??= reviewed;
+                }
+            }
+            if (firstReviewed is null) return;
+            panel.SelectQueueOrder(firstReviewed.OrderId);
+            if (action == DropAction.Review)
+                panel.ShowQuestions(firstReviewed.OrderId);
+            else
+                panel.ShowWork();
+        }
+        finally { adding = false; }
+        if (firstReviewed is not null && action is DropAction.Cost or DropAction.Reports)
+            ShowPricing(panel, firstReviewed, reports: action == DropAction.Reports);
+    }
+
+    private async Task<QueueContents?> RefreshOrders(bool background = false, string? preferredId = null)
     {
         try
         {
             var contents = await queue.ReadQueueAsync(lifetime.Token);
             hasWaitingOrders = contents.HasWaitingOrders;
-            panel.ShowOrders(contents);
+            panel.ShowOrders(contents, preferredId);
+            return contents;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -408,6 +468,7 @@ public partial class App : Application
             if (!background)
                 MessageBox.Show("Не удалось прочитать очередь.", "Print Hub");
         }
+        return null;
     }
 
     private async Task RestoreQueue()
@@ -425,11 +486,16 @@ public partial class App : Application
     {
         if (demoMode || adding || analysisActive || reviewActive || preferences.Paused)
             return;
+        await AnalyzeOrderAsync(order);
+    }
+
+    private async Task<QueueOrder?> AnalyzeOrderAsync(QueueOrder order)
+    {
         analysisActive = true;
         panel.SetAnalysisActive(true);
         try
         {
-            await analyzer.AnalyzeAsync(order, updated => Dispatcher.InvokeAsync(() => panel.UpdateOrder(updated)).Task);
+            return await analyzer.AnalyzeAsync(order, updated => Dispatcher.InvokeAsync(() => panel.UpdateOrder(updated)).Task);
         }
         catch (BridgeFailure error) { MessageBox.Show(panel, error.Message, "Print Hub"); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -442,19 +508,27 @@ public partial class App : Application
             panel.SetAnalysisActive(false);
             await RefreshOrders();
         }
+        return null;
     }
 
     private async void ReviewOrder(QueueOrder order, PositionBinding? binding, PositionAnswer? answer, VersionAnswer? versionAnswer)
     {
         if (demoMode || adding || analysisActive || reviewActive)
             return;
+        await ReviewOrderAsync(order, binding, answer, versionAnswer, showQuestions: true);
+    }
+
+    private async Task<QueueOrder?> ReviewOrderAsync(QueueOrder order, PositionBinding? binding,
+        PositionAnswer? answer, VersionAnswer? versionAnswer, bool showQuestions)
+    {
         reviewActive = true;
         panel.SetReviewActive(true);
         try
         {
             var updated = await qualifier.ReviewAsync(order, binding, answer, versionAnswer, lifetime.Token);
             panel.UpdateOrder(updated);
-            panel.ShowQuestions(updated.OrderId);
+            if (showQuestions) panel.ShowQuestions(updated.OrderId);
+            return updated;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (BridgeFailure error) { MessageBox.Show(panel, error.Message, "Print Hub"); }
@@ -468,13 +542,14 @@ public partial class App : Application
             reviewActive = false;
             panel.SetReviewActive(false);
         }
+        return null;
     }
 
-    internal void ShowPricing(Window owner, QueueOrder order)
+    internal void ShowPricing(Window owner, QueueOrder order, bool reports = false)
     {
         if (adding || analysisActive || reviewActive) return;
         adding = true;
-        try { new PricingWindow(order) { Owner = owner }.ShowDialog(); }
+        try { new PricingWindow(order, reports) { Owner = owner }.ShowDialog(); }
         finally { adding = false; }
     }
 
@@ -492,6 +567,35 @@ public partial class App : Application
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             MessageBox.Show(panel, "Не удалось удалить черновик.", "Print Hub");
+        }
+    }
+
+    private async void ClearOrders()
+    {
+        if (demoMode || adding || analysisActive || reviewActive) return;
+        var orders = panel.OrderIds;
+        if (orders.Length == 0) return;
+        adding = true;
+        bool confirmed = false;
+        try
+        {
+            var confirmation = new ChoiceWindow(panel, "Очистить очередь",
+                $"Удалить черновики из очереди? Записей в очереди {orders.Length}. Исходники, снимки CDR и отчёты сохранятся.",
+                "Очистить всё");
+            if (confirmation.ShowDialog() != true) return;
+            confirmed = true;
+            await queue.DeleteAsync(orders, lifetime.Token);
+            panel.ShowNotice(null);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(panel, "Не удалось удалить все выбранные черновики. Проверьте оставшиеся записи в очереди.", "Print Hub");
+        }
+        finally
+        {
+            try { if (confirmed) await RefreshOrders(); }
+            finally { adding = false; }
         }
     }
 }

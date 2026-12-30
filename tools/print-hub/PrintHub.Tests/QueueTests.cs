@@ -237,6 +237,34 @@ public sealed class QueueTests
         Assert.Equal("{", File.ReadAllText(malformed));
     }
 
+    [Fact]
+    public async Task ClearingVisibleOrdersKeepsSourceSnapshotsReportsAndUnreadableDrafts()
+    {
+        using var temp = new TempFolder();
+        var source = Path.Combine(temp.Path, "test.cdr");
+        var root = Path.Combine(temp.Path, "queue");
+        var snapshots = Directory.CreateDirectory(Path.Combine(root, "analysis", "first")).FullName;
+        var reports = Directory.CreateDirectory(Path.Combine(root, "reports", "first")).FullName;
+        var snapshot = Path.Combine(snapshots, "snapshot.json");
+        var report = Path.Combine(reports, "report.json");
+        var unreadable = Path.Combine(root, "unreadable.json");
+        foreach (var path in new[] { source, snapshot, report, unreadable }) File.WriteAllText(path, "Контрольные данные");
+
+        var store = new OrderStore(root);
+        await store.SaveAsync(NewOrder("first", 1) with { Paths = [source], ResultRefs = [snapshot] });
+        await store.SaveAsync(NewOrder("second", 1) with { Paths = [source] });
+        var queue = new QueueCoordinator(new Intake(TimeSpan.Zero), store);
+        var visible = (await queue.ListAsync()).Select(order => order.OrderId).ToArray();
+
+        await queue.DeleteAsync(visible);
+        await queue.DeleteAsync(visible);
+
+        Assert.Empty(await store.ListAsync());
+        Assert.Equal(["unreadable.json"], (await store.ReadQueueAsync()).UnreadableDrafts);
+        foreach (var path in new[] { source, snapshot, report, unreadable })
+            Assert.Equal("Контрольные данные", File.ReadAllText(path));
+    }
+
     private static QueueOrder NewOrder(string id, int revision) => new(
         1, id, revision, ["C:\\orders\\job.cdr"], DraftStatus.Ready, null, [], []);
 

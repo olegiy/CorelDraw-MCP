@@ -15,6 +15,7 @@ internal sealed record DemoPreferences
     public bool Right { get; set; } = true;
     public double HeightFraction { get; set; } = .44;
     public int Diameter { get; set; } = 96;
+    public int WidgetTransparency { get; set; }
     public bool Pinned { get; set; }
     public bool Topmost { get; set; } = true;
     public bool Opaque { get; set; }
@@ -30,6 +31,7 @@ internal sealed record DemoPreferences
             settings.PathToSettings = path;
             settings.Diameter = settings.Diameter is 44 or 96 or 110 ? settings.Diameter : 96;
             settings.HeightFraction = Math.Clamp(settings.HeightFraction, 0, 1);
+            settings.WidgetTransparency = Math.Clamp(settings.WidgetTransparency, 0, 75);
             return settings;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)

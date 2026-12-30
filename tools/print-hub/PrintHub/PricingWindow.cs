@@ -55,7 +55,7 @@ internal sealed class PricingWindow : Window
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
 
-    internal PricingWindow(QueueOrder order)
+    internal PricingWindow(QueueOrder order, bool reports = false)
     {
         this.order = order;
         Title = "Стоимость заказа · Print Hub";
@@ -64,6 +64,9 @@ internal sealed class PricingWindow : Window
         MinWidth = 370;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        if (reports)
+            form.Children.Add(new TextBlock { Text = "Для выгрузки выберите подтверждённый расчёт в истории или рассчитайте стоимость.",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,10) });
         form.Children.Add(new TextBlock { Text = $"Ставки за печать · ревизия {order.Revision}", FontWeight = FontWeights.SemiBold });
         var manual = new StackPanel { Margin = new Thickness(8) };
         manual.Children.Add(new Label { Content = "Валюта расчёта", Target = currencies, Padding = new Thickness(0,0,0,3) });

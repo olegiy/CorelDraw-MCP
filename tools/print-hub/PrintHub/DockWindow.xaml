@@ -58,31 +58,22 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <DockPanel LastChildFill="True">
                 <Button DockPanel.Dock="Right" Content="×" Margin="6,0,0,0" Padding="11,4" Click="HidePanel"
                         ToolTip="Скрыть панель (Esc)" AutomationProperties.Name="Скрыть панель" />
-                <Button DockPanel.Dock="Right" x:Name="PinButton" Click="PinPanel" Padding="9,4" />
+                <Button DockPanel.Dock="Right" x:Name="PinButton" Click="PinPanel" Width="34" Padding="0">
+                    <Path x:Name="PinIcon" Width="16" Height="16" Stretch="Uniform" Stroke="{StaticResource Ink}"
+                          StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                </Button>
                 <StackPanel>
                     <TextBlock Text="Print Hub" FontSize="24" FontWeight="SemiBold" />
                     <TextBlock x:Name="ModeLabel" Text="Демо · Очередь заказов" Foreground="{StaticResource Muted}" FontSize="12" />
                 </StackPanel>
             </DockPanel>
-            <Grid Grid.Row="1" Margin="0,17,0,10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Button x:Name="AddButton" Content="＋ Добавить" Click="RequestAdd" Background="#5849AB" Foreground="White" BorderBrush="#5849AB" />
-                <Button Grid.Column="1" x:Name="PauseButton" Content="Пауза" Click="PauseQueue" Margin="6,0" />
-                <Button Grid.Column="2" Content="⚙" Click="OpenSettings" ToolTip="Настройки"
-                        AutomationProperties.Name="Настройки" />
-            </Grid>
-            <Border x:Name="DemoPicker" Grid.Row="2" CornerRadius="11" Background="#AACED9F1" Padding="7,5" Margin="0,0,0,12">
+            <Border x:Name="DemoPicker" Grid.Row="1" CornerRadius="11" Background="#AACED9F1" Padding="7,5" Margin="0,9,0,0">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Left" Text="Состояние" VerticalAlignment="Center" Margin="5,0,9,0"
                                Foreground="{StaticResource Muted}" FontSize="12" />
@@ -91,7 +82,15 @@
                               AutomationProperties.Name="Состояние демозаказа" />
                 </DockPanel>
             </Border>
-            <TabControl Grid.Row="3" x:Name="Tabs" Background="Transparent" BorderThickness="0" Padding="0,10,0,0">
+            <TabControl Grid.Row="2" x:Name="Tabs" Background="Transparent" BorderThickness="0" Margin="0,10,0,0">
+                <TabControl.Template>
+                    <ControlTemplate TargetType="TabControl">
+                        <DockPanel>
+                            <TabPanel DockPanel.Dock="Top" IsItemsHost="True" MinHeight="31" Margin="0,0,154,8" />
+                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent" />
+                        </DockPanel>
+                    </ControlTemplate>
+                </TabControl.Template>
                 <TabItem Header="В работе" x:Name="WorkTab">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel>
@@ -107,6 +106,7 @@
                                     <TextBlock x:Name="OrderName" Text="ООО Вектор" FontSize="21" FontWeight="SemiBold"
                                                Margin="0,3,0,1" TextWrapping="Wrap" />
                                     <TextBlock x:Name="Summary" TextWrapping="Wrap" Foreground="{StaticResource Muted}" />
+                                    <TextBlock x:Name="Notice" TextWrapping="Wrap" Foreground="{StaticResource Accent}" Visibility="Collapsed" />
                                     <ProgressBar x:Name="Progress" Height="6" Margin="0,12,0,1" Foreground="#6553CD" Background="#DADBF4" />
                                     <Expander Header="Состав и параметры" Margin="0,12,0,0">
                                         <TextBlock x:Name="Details" TextWrapping="Wrap" Margin="4,7,0,1" Foreground="{StaticResource Muted}" />
@@ -114,8 +114,11 @@
                                 </StackPanel>
                             </Border>
                             <DockPanel Margin="2,0,2,7">
-                                <TextBlock DockPanel.Dock="Right" x:Name="PendingCount" Foreground="{StaticResource Muted}" />
-                                <TextBlock Text="Далее в очереди" FontWeight="SemiBold" />
+                                <Button DockPanel.Dock="Right" x:Name="ClearButton" Content="Очистить всё" Click="ClearOrders"
+                                        Visibility="Collapsed" Padding="7,4" />
+                                <TextBlock DockPanel.Dock="Right" x:Name="PendingCount" Margin="8,0" VerticalAlignment="Center"
+                                           Foreground="{StaticResource Muted}" />
+                                <TextBlock Text="Очередь" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </DockPanel>
                             <ItemsControl x:Name="Queue">
                                 <ItemsControl.ItemTemplate>
@@ -167,9 +170,11 @@
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>
-            </TabControl>
-            <Border Grid.Row="3" x:Name="Settings" Visibility="Collapsed" CornerRadius="15"
-                    Padding="14" Background="#F4FFFFFF" BorderBrush="#CBD5EC" BorderThickness="1">
+                <TabItem x:Name="SettingsTab" Focusable="False" IsTabStop="False">
+                    <TabItem.Template>
+                        <ControlTemplate TargetType="TabItem"><Border Visibility="Collapsed" /></ControlTemplate>
+                    </TabItem.Template>
+                    <Border CornerRadius="15" Padding="14" Background="#F4FFFFFF" BorderBrush="#CBD5EC" BorderThickness="1">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <TextBlock Text="Настройки" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
@@ -177,6 +182,10 @@
                         <CheckBox x:Name="AboveWindows" Content="Поверх окон" Click="ChangeSettings" Margin="0,0,0,9" />
                         <CheckBox x:Name="OpaqueBackground" Content="Непрозрачный фон" Click="ChangeSettings" Margin="0,0,0,9" />
                         <CheckBox x:Name="EnableMotion" Content="Анимация" Click="ChangeSettings" Margin="0,0,0,15" />
+                        <TextBlock x:Name="TransparencyLabel" Text="Прозрачность шайбы" Margin="0,0,0,3" />
+                        <Slider x:Name="WidgetTransparency" Minimum="0" Maximum="75" TickFrequency="5" IsSnapToTickEnabled="True"
+                                SmallChange="5" LargeChange="15" ValueChanged="ChangeTransparency" Margin="0,0,0,14"
+                                AutomationProperties.Name="Прозрачность шайбы" />
                         <TextBlock Text="Размер шайбы" Margin="0,0,0,6" />
                         <UniformGrid Columns="3" Margin="0,0,0,15">
                             <Button Content="44 пкс" Tag="44" Click="ChangeDiameter" Margin="0,0,4,0" />
@@ -186,8 +195,18 @@
                         <Button Content="Выйти из Print Hub" Click="ExitDemo" HorizontalAlignment="Left" />
                     </StackPanel>
                 </ScrollViewer>
-            </Border>
-            <Border x:Name="DemoTotal" Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="#91A5C3" Margin="0,10,0,0" Padding="2,11,2,0">
+                    </Border>
+                </TabItem>
+            </TabControl>
+            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0" HorizontalAlignment="Right" VerticalAlignment="Top">
+                <Button x:Name="AddButton" Content="+" Click="RequestAdd" Width="29" Height="31" Padding="0"
+                        FontSize="19" Background="#5849AB" Foreground="White" BorderBrush="#5849AB"
+                        ToolTip="Добавить файл или папку" AutomationProperties.Name="Добавить файл или папку" />
+                <Button x:Name="PauseButton" Content="Пауза" Click="PauseQueue" Height="31" Margin="4,0" Padding="7,0" />
+                <Button Content="⚙" Click="OpenSettings" ToolTip="Настройки" Width="29" Height="31" Padding="0"
+                        AutomationProperties.Name="Настройки" />
+            </StackPanel>
+            <Border x:Name="DemoTotal" Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="#91A5C3" Margin="0,10,0,0" Padding="2,11,2,0">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Right" Text="11 650 ₽" FontWeight="SemiBold" Foreground="#1C6248" />
                     <TextBlock Text="Сегодня · подтверждено" Foreground="{StaticResource Muted}" />

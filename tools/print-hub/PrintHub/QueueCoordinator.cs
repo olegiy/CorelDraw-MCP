@@ -108,10 +108,16 @@ public sealed class QueueCoordinator(Intake intake, OrderStore store)
             : (order, false);
     }
 
-    public async Task DeleteAsync(string orderId, CancellationToken token = default)
+    public Task DeleteAsync(string orderId, CancellationToken token = default) => DeleteAsync([orderId], token);
+
+    public async Task DeleteAsync(IReadOnlyList<string> orderIds, CancellationToken token = default)
     {
         await queueAccess.WaitAsync(token).ConfigureAwait(false);
-        try { await store.DeleteAsync(orderId, token).ConfigureAwait(false); }
+        try
+        {
+            foreach (var orderId in orderIds)
+                await store.DeleteAsync(orderId, token).ConfigureAwait(false);
+        }
         finally { queueAccess.Release(); }
     }
 }

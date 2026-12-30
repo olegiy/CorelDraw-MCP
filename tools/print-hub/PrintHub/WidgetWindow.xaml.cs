@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using DrawingPoint = System.Drawing.Point;
+using DrawingRectangle = System.Drawing.Rectangle;
 
 namespace PrintHub;
 
@@ -12,16 +13,19 @@ public partial class WidgetWindow : Window
 {
     internal event Action? OpenRequested;
     internal event Action<DrawingPoint>? Moved;
-    internal event Action? GripReleased;
-    internal event Action<string[]>? FilesDropped;
+    internal event Action<DrawingPoint>? GripReleased;
+    internal event Action<string[], DropAction>? FilesDropped;
+    internal Func<bool>? CanReceiveFiles { get; set; }
     internal bool IsGripping { get; private set; }
     private DrawingPoint pointerStart;
+    private bool gripMoved;
     private readonly Brush glass;
     private readonly DispatcherTimer gripTimer;
     private bool dropTarget;
     private DemoOrders? lastOrders;
     private DemoPreferences? lastPreferences;
     private bool demoMode;
+    private RadialDropMenu? dropMenu;
 
     public WidgetWindow()
     {
@@ -39,18 +43,20 @@ public partial class WidgetWindow : Window
         SetDropTarget(false);
         args.Effects = DragDropEffects.None;
         args.Handled = true;
-        if (demoMode || !IsDropCenter(args) || (args.AllowedEffects & DragDropEffects.Copy) == 0 ||
+        if (CanReceiveFiles?.Invoke() != true || !IsDropCenter(args) || (args.AllowedEffects & DragDropEffects.Copy) == 0 ||
             args.Data.GetData(DataFormats.FileDrop, false) is not string[] paths)
             return;
         args.Effects = DragDropEffects.Copy;
-        Dispatcher.BeginInvoke(() => FilesDropped?.Invoke(paths));
+        Dispatcher.BeginInvoke(() => FilesDropped?.Invoke(paths, DropAction.Queue));
     }
 
     private void ShowDropTarget(object sender, DragEventArgs args)
     {
-        var accepted = !demoMode && IsDropCenter(args) && (args.AllowedEffects & DragDropEffects.Copy) != 0 &&
+        var accepted = CanReceiveFiles?.Invoke() == true && IsDropCenter(args) && (args.AllowedEffects & DragDropEffects.Copy) != 0 &&
             args.Data.GetDataPresent(DataFormats.FileDrop, false);
         SetDropTarget(accepted);
+        if (accepted && dropMenu?.IsVisible != true)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, OpenDropMenu);
         args.Effects = accepted ? DragDropEffects.Copy : DragDropEffects.None;
         args.Handled = true;
     }
@@ -61,7 +67,28 @@ public partial class WidgetWindow : Window
         return (args.GetPosition(Launcher) - center).Length <= center.X;
     }
 
-    private void HideDropTarget(object sender, DragEventArgs args) => SetDropTarget(false);
+    private void HideDropTarget(object sender, DragEventArgs args)
+    {
+        if (dropMenu?.IsVisible != true) SetDropTarget(false);
+    }
+
+    private void OpenDropMenu()
+    {
+        if (!dropTarget || lastPreferences is null || !Desktop.LeftButtonDown || Desktop.EscapeDown) return;
+        var origin = PointToScreen(new Point(0,0));
+        var edge = PointToScreen(new Point(ActualWidth, ActualHeight));
+        var rectangle = new DrawingRectangle((int)origin.X, (int)origin.Y,
+            (int)(edge.X - origin.X), (int)(edge.Y - origin.Y));
+        if (!rectangle.Contains(Desktop.Cursor)) return;
+        if (dropMenu is null)
+        {
+            dropMenu = new RadialDropMenu(this);
+            dropMenu.Chosen += (paths, action) => FilesDropped?.Invoke(paths, action);
+            dropMenu.Dismissed += () => SetDropTarget(false);
+        }
+        var display = DockController.FindDisplay(Desktop.Displays(), Desktop.DisplayAt(Desktop.Cursor));
+        dropMenu.Open(rectangle, display, lastPreferences.Right);
+    }
 
     private void SetDropTarget(bool active)
     {
@@ -75,22 +102,31 @@ public partial class WidgetWindow : Window
     private void StartGrip(object sender, MouseButtonEventArgs args)
     {
         pointerStart = Desktop.Cursor;
+        gripMoved = false;
         IsGripping = true;
         gripTimer.Start();
+    }
+
+    private void FinishGrip(object sender, MouseButtonEventArgs args)
+    {
+        if (!gripMoved) return;
+        Launcher.ReleaseMouseCapture();
         args.Handled = true;
     }
 
     private void TrackGrip(object? sender, EventArgs args)
     {
+        var current = Desktop.Cursor;
+        var offset = new DrawingPoint(current.X - pointerStart.X, current.Y - pointerStart.Y);
         if (!Desktop.LeftButtonDown)
         {
             gripTimer.Stop();
             IsGripping = false;
-            GripReleased?.Invoke();
+            GripReleased?.Invoke(offset);
             return;
         }
-        var current = Desktop.Cursor;
-        Moved?.Invoke(new DrawingPoint(current.X - pointerStart.X, current.Y - pointerStart.Y));
+        if (Math.Abs(offset.X) >= 4 || Math.Abs(offset.Y) >= 4) gripMoved = true;
+        if (gripMoved) Moved?.Invoke(offset);
     }
 
     internal void Render(DemoOrders demo, DemoPreferences preferences, bool isDemo)
@@ -98,7 +134,7 @@ public partial class WidgetWindow : Window
         lastOrders = demo;
         lastPreferences = preferences;
         demoMode = isDemo;
-        Launcher.AllowDrop = !isDemo;
+        Opacity = 1 - preferences.WidgetTransparency / 100.0;
         var state = dropTarget ? HubViewState.Intake : demo.State;
         bool compact = preferences.Diameter == 44;
         var progress = Presentation.Progress(demo.Done, demo.Total);

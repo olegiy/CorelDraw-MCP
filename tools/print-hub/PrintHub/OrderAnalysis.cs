@@ -37,11 +37,11 @@ internal sealed class OrderAnalyzer(OrderStore store)
         }
     }
 
-    internal async Task AnalyzeAsync(QueueOrder selected, Func<QueueOrder, Task> display)
+    internal async Task<QueueOrder?> AnalyzeAsync(QueueOrder selected, Func<QueueOrder, Task> display)
     {
         var current = await store.LoadAsync(selected.OrderId);
         if (current is null || current.Revision != selected.Revision || !OrderAnalysis.CanStart(current))
-            return;
+            return null;
 
         if (await Task.Run(() => current.Paths.Any(path =>
             !Path.GetExtension(path).Equals(".cdr", StringComparison.OrdinalIgnoreCase) || Intake.IsMissingLocalSource(path))))
@@ -114,5 +114,6 @@ internal sealed class OrderAnalyzer(OrderStore store)
 
         await store.SaveAsync(current);
         await display(current);
+        return current;
     }
 }
