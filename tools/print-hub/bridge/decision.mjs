@@ -11,6 +11,7 @@ const cutPattern = /(?<!\p{L})(без\s+резки|с\s+резкой|резка\
 const jointPattern = /^(совместная печать|единый печатный блок)$/u;
 const marksPattern = /^(marks|registration marks|метки(?: резки| печати)?|приводочные метки)$/u;
 const auxiliaryPattern = /^(cut[\s_-]*contour|контур резки|barcode|штрихкод|guides?|направляющие)$/u;
+const cutContourPattern = /(?<!\p{L})(cut[\s_-]*contour|контур\s+резки)(?!\p{L})/u;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 export const bindingSchema = z.strictObject({
   orderId: z.string().min(1), revision: z.number().int().positive(),
@@ -57,6 +58,15 @@ function materialValues(value) {
 
 function cutValues(value) {
   return [...normalize(value).matchAll(cutPattern)].map(x => /без|нет/u.test(x[1]) ? 'no' : 'yes');
+}
+
+function mayBeCutContour(item) {
+  if ([item.layer,item.name,item.stroke?.color?.name].some(value => cutContourPattern.test(normalize(value))))
+    return true;
+  if (item.type === 'clipframe' || !item.stroke) return false;
+  const noFill = !item.fill?.fill || item.fill.fill === 'none';
+  return /spot|плашеч/u.test(normalize(item.stroke.color?.model)) ||
+    (noFill && (item.closed === true || ['rect','ellipse','polygon'].includes(item.type)));
 }
 
 function isNote(item) {
@@ -361,14 +371,22 @@ export async function qualify(snapshot, answers = [], provider) {
       const block = area.method === 'page' || area.method === 'bounds';
       const sources = areas.length === 1 ? evidence : area.roots
         .filter(x => x.name).map(x => ({text:x.name,source:'Имя объекта ' + x.ref}));
+      const truncated = page.name_truncated || top.some(item => item.type === 'text' && item.text_truncated);
+      const uncertainGeometry = (file.warnings ?? []).some(warning => !/^Проверьте габариты перед расчётом|^У печатаемых объектов без подтверждённых габаритов|^TraceDraw уменьшил разрешение/u.test(warning));
+      const contourPossible = [...masters,...service,...area.roots.flatMap(root => byRoot.get(root.ref))]
+        .some(mayBeCutContour);
       // A quantity repeated in the filename and notes is one value, not a sum.
       const quantities = scalar(sources,text => quantityTokens(text).filter(v => !block || v.unit === 'block')
         .filter(v => block || v.unit === 'piece').map(v => v.quantity));
       const materials = scalar(sources,materialValues);
       const cuts = scalar(sources,cutValues);
-      const quantity = applied?.quantity ?? quantities.value;
+      const quantityMentioned = [...evidence,...sources].some(({text}) => normalize(text).match(quantityPattern)?.length);
+      const defaultQuantity = area.method && !truncated && !quantityMentioned ? 1 : null;
+      const quantity = applied?.quantity ?? quantities.value ?? defaultQuantity;
       const material = applied?.material ?? materials.value;
-      const cut = applied?.cut ?? cuts.value;
+      const canInferNoCut = area.roots.length > 0 && !contourPossible && !uncertainGeometry && !truncated;
+      const cut = applied?.cut ?? (cuts.value === 'yes' && canInferNoCut || cuts.value === 'no' && contourPossible
+        ? null : cuts.value) ?? (cuts.candidates.length === 0 && canInferNoCut ? 'no' : null);
       const issues = [];
       const add = (kind,message) => issues.push({ kind,message });
       const version = links.get(pageKey(fileIndex,page.page_index));
@@ -378,10 +396,12 @@ export async function qualify(snapshot, answers = [], provider) {
         block ? 'Сколько целых листов или блоков печатать?' : 'Какой общий тираж этой позиции в штуках?');
       if (!material) add('material',materials.candidates.length > 1 ? 'Источники указывают разные материалы · ' + materials.candidates.join(', ') :
         'На каком материале печатать эту позицию?');
-      if (!cut) add('cut',cuts.candidates.length > 1 ? 'Найдены противоречивые указания о резке.' : 'Нужна ли резка для этой позиции?');
-      const uncertainGeometry = (file.warnings ?? []).some(warning => !/^Проверьте габариты перед расчётом|^У печатаемых объектов без подтверждённых габаритов|^TraceDraw уменьшил разрешение/u.test(warning));
+      if (!cut) add('cut',cuts.candidates.length > 1 ? 'Найдены противоречивые указания о резке.' :
+        contourPossible ? 'Найден возможный контур. Подтвердите необходимость резки.' :
+        cuts.value === 'yes' && canInferNoCut ? 'Указана резка, но контур в снимке не найден. Уточните задание.' :
+        'Нужна ли резка для этой позиции?');
       if (uncertainGeometry) add('snapshot','Проверьте предупреждения TraceDraw перед использованием снимка.');
-      if (page.name_truncated || top.some(item => item.type === 'text' && item.text_truncated))
+      if (truncated)
         add('snapshot','Часть имён или надписей обрезана. Сверьте полное содержание перед использованием тиража.');
       const isSticker = /(?<!\p{L})(наклейк\p{L}*|стикер\p{L}*)(?!\p{L})/u.test(normalize(sources.map(x => x.text).join(' ')));
       const own = new Set(area.roots.map(x => x.ref));
@@ -424,9 +444,10 @@ export async function qualify(snapshot, answers = [], provider) {
       const position = { binding,fileName:label(file.path),pageName:page.name ?? null,method:area.method,
         reason:area.reason, excludedMethods: ['page','bounds','single','independent'].filter(key => area.method && key !== area.method),
         widthMm,heightMm,quantity,material,cut,quantityUnit:block ? 'block':'piece',quantitySource:applied?.quantity
-          ? 'Уточнение оператора' : quantities.source,
+          ? 'Уточнение оператора' : quantities.source ?? (defaultQuantity ? 'По умолчанию, тираж в снимке не указан.' : null),
         materialSource:applied?.material ? 'Уточнение оператора' : materials.source,
-        cutSource:applied?.cut ? 'Уточнение оператора' : cuts.source,isSticker,
+        cutSource:applied?.cut ? 'Уточнение оператора' : cut
+          ? cuts.source ?? 'По умолчанию, контур резки в снимке не найден.' : null,isSticker,
         printArea,productsArea,orderArea,allowanceMm,issues,roles };
       position.rules = ruleMap(position,page,{version});
       positions.push(position);
@@ -436,6 +457,6 @@ export async function qualify(snapshot, answers = [], provider) {
   compareVersions(versions,positions,inputs,checkedVersions.data);
   await collectSuggestions(positions,provider);
   const questions = positions.reduce((sum,p) => sum + p.issues.length,0);
-  return { orderId,revision,status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,
+  return { orderId,revision,rulesVersion:'1.1',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,
     versionAnswers:checkedVersions.data };
 }

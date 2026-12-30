@@ -9,7 +9,7 @@ const decimal = value => value == null ? '—' : new Intl.NumberFormat('ru-RU',{
 
 export function renderReport(report) {
   const rows = report.files.flatMap(file=>file.positions.map(row=>[
-    file.source.original_name,row.page,row.material,row.cut,row.quantity,decimal(row.area),decimal(row.rate),decimal(row.price),
+    file.source.original_name,row.page,row.id,row.material,row.cut,row.quantity,decimal(row.area),decimal(row.rate),decimal(row.price),
   ]));
   return '<!doctype html><html lang="ru"><meta charset="utf-8"><title>Расчёт Print Hub</title>'+
     '<style>body{font:16px system-ui;max-width:1080px;margin:40px auto;padding:0 20px;color:#192746}'+
@@ -18,7 +18,7 @@ export function renderReport(report) {
     ' · '+escape(report.generatedAt)+'</p><h2>'+ (report.total == null ? 'Стоимость требует проверки' : decimal(report.total)+' ₽')+
     '</h2><p>Площадь для расчёта · '+decimal(report.area)+' м². Предварительная площадь · '+decimal(report.preliminaryArea)+' м².</p>'+
     '<ul>'+report.issues.map(issue=>'<li>'+escape(issue)+'</li>').join('')+'</ul>'+
-    '<table><thead><tr>'+['Источник','Страница','Материал','Резка','Тираж','Площадь, м²','Ставка, ₽/м²','Сумма, ₽']
+    '<table><thead><tr>'+['Источник','Страница','Позиция','Материал','Резка','Тираж','Площадь, м²','Ставка, ₽/м²','Сумма, ₽']
       .map(value=>'<th>'+escape(value)+'</th>').join('')+'</tr></thead><tbody>'+
     rows.map(row=>'<tr>'+row.map(value=>'<td>'+escape(value)+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+
     '<a href="Расчёт.json">Данные расчёта в JSON</a></html>';

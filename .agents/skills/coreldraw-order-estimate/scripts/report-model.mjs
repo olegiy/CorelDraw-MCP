@@ -68,6 +68,7 @@ const part = difference.extend({
 });
 const comparison = difference.extend({ parts: z.array(part), reasons: z.array(text), action: text });
 const calculated = item.extend({
+  preview_png: text.optional(),
   material: text.nullable(), cut: cut.nullable(), placed: count, quantity: count.nullable(),
   quantity_source: text.nullable(), assumed_quantity: count.nullable(), allowance_mm: z.number().nonnegative(),
   file_area: positive, area: positive, products_area: positive.nullable(), print_area: positive.nullable(),

@@ -80,7 +80,7 @@ function buildOrder({ name, customer, files }, rates, now, folders) {
   return { dir, report, files: checked };
 }
 
-async function workbook(orders, prices) {
+async function workbook(orders, prices, previews) {
   if (!hasRuntime) throw Error('Для Excel требуется среда Codex с пакетом @oai/artifact-tool.');
   const work = await mkdtemp(join(tmpdir(), 'corelmcp-xlsx-'));
   const modules = join(work, 'node_modules');
@@ -89,7 +89,7 @@ async function workbook(orders, prices) {
   try {
     await symlink(join(runtime, 'node_modules'), modules, process.platform === 'win32' ? 'junction' : 'dir');
     await copyFile(new URL('./workbook.mjs', import.meta.url), builder, constants.COPYFILE_EXCL);
-    await save(join(work, 'input.json'), json({ orders, prices }));
+    await save(join(work, 'input.json'), json({ orders, prices, previews }));
     await promisify(execFile)(node, [builder], { cwd: work, windowsHide: true, shell: false, timeout: 180000 });
     return await readFile(output);
   } finally {
@@ -100,7 +100,7 @@ async function workbook(orders, prices) {
   }
 }
 
-export async function exportOrders(input, destination) {
+export async function exportOrders(input, destination, {renderPreviews} = {}) {
   const { orders, prices } = manifest.parse(input);
   const root = resolve(destination);
   if (existsSync(root)) throw Error('Для выгрузки укажите новую папку. Замена файлов запрещена.');
@@ -121,7 +121,26 @@ export async function exportOrders(input, destination) {
   if (rates.size !== prices.length) throw Error('Повтор тарифа для материала и резки.');
   const now = new Date().toISOString(), folders = new Set();
   const batch = orders.map(o => buildOrder(o, rates, now, folders));
-  const book = await workbook(batch, prices);
+  const png = new Map();
+  const embedded = {};
+  if (renderPreviews) {
+    let bytes = 0;
+    for (const {dir,files} of batch) for (const f of files) {
+      const previews = await renderPreviews(f);
+      if (previews.length !== f.items.length) throw Error('Число PNG не совпадает с позициями файла.');
+      for (const [i,preview] of previews.entries()) {
+        const path = f.copy.cdr.slice(0,-4) + ' — превью ' + (i+1) + '.png';
+        const key = dir + '/' + path;
+        bytes += preview.bytes.length;
+        if (bytes > 128*1024*1024) throw Error('PNG превышают суммарный предел Excel. Выгрузите заказы отдельными комплектами.');
+        png.set(key,preview.bytes);
+        embedded[key] = {width:preview.width,height:preview.height,base64:preview.bytes.toString('base64')};
+        f.items[i].preview_png = path;
+      }
+      fileReport.parse(f);
+    }
+  }
+  const book = await workbook(batch, prices, embedded);
   await mkdir(root);
   for (const { dir, report, files } of batch) {
     const folder = join(root, dir);
@@ -137,6 +156,8 @@ export async function exportOrders(input, destination) {
       await copyFile(f.source.path, cdr, constants.COPYFILE_EXCL);
       if (await digest(cdr) !== f.source.sha256 || await digest(f.source.path) !== f.source.sha256)
         throw Error('Контрольная сумма изменилась во время копирования. Выгрузка неполная.');
+      for (const row of f.items)
+        if (row.preview_png) await save(join(folder,row.preview_png),png.get(dir+'/'+row.preview_png));
       await save(join(folder, f.copy.json), json(f));
     }
     await save(join(folder, 'Расчёт.json'), json(report));

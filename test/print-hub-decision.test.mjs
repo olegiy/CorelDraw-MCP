@@ -54,7 +54,7 @@ test('PowerClip измеряется по рамке, а вложение и с�
   assert.equal(original.heightMm, 35);
   assert.equal(original.quantity, 100);
   assert.equal(original.material, 'Матовая плёнка');
-  assert.equal(original.cut, null);
+  assert.equal(original.cut, 'no');
   const updated = await qualify(order([file]), [answer(original, { cut: 'yes' })]);
   assert.equal(updated.positions[0].allowanceMm, 5);
   assert.equal(updated.positions[0].orderArea, 0.2);
@@ -97,7 +97,7 @@ test('команда в тексте макета не становится ни
   const pos = result.positions[0];
   assert.equal(pos.quantity, null);
   assert.equal(pos.material, null);
-  assert.equal(pos.cut, null);
+  assert.equal(pos.cut, 'no');
   assert(pos.issues.some(x => x.kind === 'material'));
 });
 
@@ -186,7 +186,41 @@ test('предложение провайдера сохраняется для 
   const draft = order([snapshot([shape(1,box(3,5,50,45))])]);
   const result = await qualify(draft, [], async ([item]) => [{positionId:item.positionId,quantity:101,cut:'yes'}]);
   assert.equal(result.positions[0].suggestion.quantity,101);
-  assert.equal(result.positions[0].quantity,null);
-  assert.equal(result.positions[0].cut,null);
+  assert.equal(result.positions[0].quantity,1);
+  assert.equal(result.positions[0].cut,'no');
   await assert.rejects(qualify(draft, [], async () => [{positionId:'неизвестный',quantity:1}]),/привяз/i);
+});
+
+test('при отсутствии указаний применяется один макет без резки и сохраняется основание', async () => {
+  const file = snapshot([shape(1,box(3,5,50,45))], { path:'C:\\Заказ\\Наклейки матовая.cdr' });
+  const result = await qualify(order([file]));
+  const p = result.positions[0];
+  assert.equal(p.quantity,1);
+  assert.equal(p.cut,'no');
+  assert.equal(p.allowanceMm,0);
+  assert.match(p.quantitySource,/по умолчанию/i);
+  assert.match(p.cutSource,/контур/i);
+  assert.equal(result.questions,0);
+});
+
+test('разные тиражи, неясный тираж блока и возможный контур остаются вопросами', async () => {
+  const contradictory = snapshot([shape(1,box(3,5,50,45)),note(2,'5 шт'),note(3,'10 шт'),
+    shape(4,box(3,5,50,45),{parent:'td:1',type:'path',closed:true,fill:{fill:'none'},stroke:{width:0.1}})]);
+  const p = (await qualify(order([contradictory]))).positions[0];
+  assert.equal(p.quantity,null);
+  assert.equal(p.cut,null);
+  const block = (await qualify(order([snapshot([...regular,note(5,'100 шт')])]))).positions[0];
+  assert.equal(block.quantity,null);
+});
+
+test('обычные кривые рисунка и обводка залитой рамки не считаются контуром резки', async () => {
+  const file = snapshot([
+    shape(1,box(3,5,50,45),{type:'group'}),
+    shape(2,box(3,5,50,45),{parent:'td:1',type:'rect',fill:{fill:'solid'},stroke:{width:0.2}}),
+    shape(3,box(3,5,50,45),{parent:'td:1',type:'path',closed:false,fill:{fill:'none'},stroke:{width:2.5}}),
+    shape(4,box(3,5,50,45),{parent:'td:1',type:'path',closed:true,fill:{fill:'solid'}}),
+  ]);
+  assert.equal((await qualify(order([file]))).positions[0].cut,'no');
+  const warning = {...file,warnings:['Предупреждение TraceDraw о CutContour.']};
+  assert.equal((await qualify(order([warning]))).positions[0].cut,null);
 });

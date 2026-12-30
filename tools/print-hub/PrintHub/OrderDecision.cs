@@ -30,7 +30,8 @@ public sealed record PositionDecision(PositionBinding Binding, string FileName, 
 
 public sealed record OrderDecision(string OrderId, int Revision, string Status, int Questions,
     IReadOnlyList<PositionDecision> Positions, IReadOnlyList<VersionReview> Versions,
-    IReadOnlyList<PositionAnswer> Answers, IReadOnlyList<VersionAnswer>? VersionAnswers = null, DateTimeOffset SavedAt = default)
+    IReadOnlyList<PositionAnswer> Answers, IReadOnlyList<VersionAnswer>? VersionAnswers = null, DateTimeOffset SavedAt = default,
+    string? RulesVersion = null)
 {
     internal static bool CanReview(QueueOrder? order) =>
         order?.Analysis?.State is CdrAnalysisState.Analyzed or CdrAnalysisState.Review &&

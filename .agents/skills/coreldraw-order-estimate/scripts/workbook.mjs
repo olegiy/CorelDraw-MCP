@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { Workbook, SpreadsheetFile, FileBlob } from '@oai/artifact-tool';
 
-const { orders, prices } = JSON.parse(await readFile('input.json', 'utf8'));
+const { orders, prices, previews = {} } = JSON.parse(await readFile('input.json', 'utf8'));
 const wb = Workbook.create({ defaultFont: 'Helvetica Neue' });
 const [summary, positions, materials, cutting, review, rates] =
   ['Заказы','Позиции','Материалы','Резка','Невыясненное','Прайс'].map(name => wb.worksheets.add(name));
@@ -93,16 +93,39 @@ if (tariffs.length) {
 }
 range(rates,'B'+(rateEnd+2)).values = [['Введите ставку для известного материала и вида работы. Пустая ячейка означает, что цена не задана.']];
 
+const withPreviews = records.some(({row})=>row.preview_png);
 sheet(positions,'Расчёт по позициям',
   ['Заказ','Копия CDR','Стр.','Метод','Материал','Резка','Ширина, мм','Высота, мм','Припуск, мм','В файле, шт.','Тираж, шт.','В файле, м²','Оценка, м²','Спорно, м²','Статус','Ставка, ₽/м²','Стоимость, ₽','Изделия в блоке, м²','Печать блока, м²','Данные'],
   [32,34,8,36,24,16,14,14,13,12,12,15,15,15,19,15,17,17,17,12],
   records.map(({row:r})=>[null,null,r.page,r.method,materialNames.get(key(r.material))??'Не указан',r.cut??'Не уточнена',
     r.width,r.height,r.allowance_mm,r.placed,r.quantity,null,null,null,r.status,null,null,r.products_area,null,null]));
+if (withPreviews) {
+  const header = range(positions,'A5');
+  header.values = [['Превью']];
+  header.format.columnWidthPx = 134;
+  header.format.fill = '#DBEEE9';
+  header.format.font.bold = true;
+  header.format.horizontalAlignment = 'center';
+}
 range(positions,'B6:G'+last).format.wrapText = true;
 range(positions,'B6:B'+last).format.rowHeight = 35;
 for (const [i,{row}] of records.entries()) {
   const n = i+6;
   fileLinks(positions,n,records[i],'U');
+  if (row.preview_png) {
+    const preview = previews[records[i].dir+'/'+row.preview_png];
+    if (!preview) throw Error('Для строки Excel отсутствует PNG.');
+    const scale = Math.min(120/preview.width,70/preview.height,1);
+    const widthPx = Math.max(1,Math.round(preview.width*scale));
+    const heightPx = Math.max(1,Math.round(preview.height*scale));
+    range(positions,'A'+n).format.rowHeightPx = 82;
+    positions.images.add({
+      dataUrl:'data:image/png;base64,'+preview.base64,
+      alt:records[i].file.source.original_name+' — страница '+row.page+', позиция '+row.id,
+      anchor:{from:{row:n-1,col:0,colOffsetPx:Math.floor((134-widthPx)/2),rowOffsetPx:Math.floor((82-heightPx)/2)},
+        extent:{widthPx,heightPx}},
+    });
+  }
   set(positions,'M'+n,`=H${n}*I${n}*K${n}/1000000`);
   set(positions,'N'+n,`=(H${n}+J${n})*(I${n}+J${n})*IF(L${n}="",K${n},L${n})/1000000`);
   set(positions,'O'+n,`=IF(P${n}="Невыясненное",N${n},0)`);

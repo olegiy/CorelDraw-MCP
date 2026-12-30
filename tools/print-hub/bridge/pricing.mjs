@@ -35,7 +35,7 @@ export function calculatePrice(decision, snapshots, priceList, approved, generat
         throw Error('Задание не связано с проверенной печатной версией.');
       continue;
     }
-    const tag = p.fileName + ', стр. ' + b.pageIndex;
+    const tag = p.fileName + ', стр. ' + b.pageIndex + ', позиция ' + b.positionId;
     for (const issue of p.issues) issues.push(tag + ' — ' + issue.message);
     if (!p.method || !p.widthMm || !p.heightMm) continue;
     const block = p.method === 'page' || p.method === 'bounds';
@@ -49,7 +49,10 @@ export function calculatePrice(decision, snapshots, priceList, approved, generat
     if (block && !products.length) throw Error('Уточните состав печатного блока.');
     const row = { id:b.positionId, page:b.pageIndex, kind:block ? 'блок' : p.isSticker && p.cut === 'yes' ? 'наклейка' : 'изделие',
       width:p.widthMm,height:p.heightMm,quantity:p.quantity,material:p.material,cut:cut(p.cut),method:p.method,
-      evidence:p.reason,rules:p.rules.map(rule=>rule.number),refs,
+      evidence:p.reason,rules:p.rules.map(rule=>rule.number),
+      refs:[...refs,...(block ? p.roles.filter(role=>role.role === 'mark' &&
+        source.items.some(item=>item.ref === role.ref && item.page_index === b.pageIndex && item.parent === null))
+        .map(role=>role.ref) : [])],
       quantity_source:p.quantitySource,review:p.issues.length ? p.issues.map(i=>i.message).join(' ').slice(0,2000) : null,
       ...(block && { layout:{preparedPage:p.method==='page',jointPrint:true},products }) };
     if (p.material && p.cut && !rates.has(keyFor(row))) issues.push(tag+' — отсутствует ставка для '+p.material+' ('+row.cut+').');
@@ -65,9 +68,12 @@ export function calculatePrice(decision, snapshots, priceList, approved, generat
   const total = approved && !issues.length ? summary?.totals.price ?? null : null;
   const files = reports.map(f => ({source:f.source,positions:f.items.map(row => ({...row,
     price:approved ? row.price : null})),questions:f.questions,warnings:f.warnings}));
-  return {orderId:decision.orderId,revision:decision.revision,generatedAt,rulesVersion,priceVersion:version,
+  return {reportVersion:2,orderId:decision.orderId,revision:decision.revision,generatedAt,
+    rulesVersion:decision.rulesVersion ?? rulesVersion,priceVersion:version,
     approved,total,area:summary?.totals.confirmed_order_area ?? null,preliminaryArea:summary?.totals.preliminary_area ?? null,
     issues:[...new Set(issues)],files,assignment:preceding.map(b=>({binding:b,path:snapshots[b.fileIndex].path})),
     versions:decision.versions,answers:decision.answers,priceList:price.data,
-    exportInput:total === null ? null : parsed };
+    exportInput:total === null ? null : {
+      ...parsed,orders:parsed.orders.map(order=>({...order,name:version+' — '+order.name})),
+    } };
 }

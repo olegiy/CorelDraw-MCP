@@ -68,7 +68,7 @@ internal sealed class PricingWindow : Window
             Process.Start(new ProcessStartInfo(html) { UseShellExecute = true })?.Dispose();
             return Task.CompletedTask;
         }));
-        form.Children.Add(Button("Выгрузить с копиями и Excel", async () =>
+        form.Children.Add(Button("Выгрузить Excel, CDR и превью", async () =>
         {
             var selected = Selected();
             var size = await RunAsync("size", reportId:selected.Id);

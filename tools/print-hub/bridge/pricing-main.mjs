@@ -44,7 +44,8 @@ try {
       throw Error('Для Excel выберите версию с подтверждённой стоимостью.');
     if(r.action==='excel') {
       if(!r.destination || !isAbsolute(r.destination)) throw Error('Выберите папку для выгрузки.');
-      await exportOrders(report.exportInput,r.destination);
+      const {renderFilePreviews}=await import('./preview.mjs');
+      await exportOrders(report.exportInput,r.destination,{renderPreviews:renderFilePreviews});
     } else {
       bytes=0;
       for(const file of report.exportInput.orders[0].files) bytes+=(await stat(file.path)).size;
