@@ -12,6 +12,10 @@ internal static class Program
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args.Length == 0) return RunProtocol().GetAwaiter().GetResult();
+        if (args is ["--print-hub-vgcore", var vgcoreDirectory])
+            return PrintHubAnalysis.Run(vgcoreDirectory);
+        if (args is ["--print-hub-vgcore-guard", var guardDirectory])
+            return PrintHubInputGuard.Run(guardDirectory);
         if (args.Length != 3 || args[0] != "--live-smoke" || args[1] != "--run-directory"
             || !Path.IsPathFullyQualified(args[2]) || Environment.GetEnvironmentVariable("CORELDRAW_WORKER_LIVE") != "1")
         {

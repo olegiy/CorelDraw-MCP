@@ -36,6 +36,7 @@ public partial class App : Application
     private bool demoMode;
     private bool adding;
     private bool analysisActive;
+    private QueueOrder? activeAnalysisOrder;
     private bool reviewActive;
     private bool checkingWaitingOrders;
     private bool hasWaitingOrders;
@@ -170,6 +171,7 @@ public partial class App : Application
         panel.RemoveRequested += RemoveOrder;
         panel.ClearRequested += ClearOrders;
         panel.AnalysisRequested += AnalyzeOrder;
+        panel.VgCoreAnalysisRequested += AnalyzeVgCoreOrder;
         panel.ReviewRequested += ReviewOrder;
         panel.ExitRequested += () =>
         {
@@ -296,7 +298,7 @@ public partial class App : Application
     private void Render()
     {
         widget.Topmost = panel.Topmost = preferences.Topmost;
-        widget.Render(demo, preferences, demoMode);
+        widget.Render(demo, preferences, demoMode, activeAnalysisOrder);
         panel.Render(controller.IsPinned);
     }
 
@@ -473,13 +475,14 @@ public partial class App : Application
 
     private async Task RestoreQueue()
     {
-        try { await analyzer.RecoverAsync(lifetime.Token); }
+        string? interrupted = null;
+        try { interrupted = await analyzer.RecoverAsync(lifetime.Token); }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
             MessageBox.Show("Не удалось восстановить историю анализа. Проверьте доступ к очереди.", "Print Hub");
         }
-        await RefreshOrders();
+        await RefreshOrders(preferredId: interrupted);
     }
 
     private async void AnalyzeOrder(QueueOrder order)
@@ -489,13 +492,28 @@ public partial class App : Application
         await AnalyzeOrderAsync(order);
     }
 
-    private async Task<QueueOrder?> AnalyzeOrderAsync(QueueOrder order)
+    private async void AnalyzeVgCoreOrder(QueueOrder order)
+    {
+        if (demoMode || adding || analysisActive || reviewActive || preferences.Paused) return;
+        if (MessageBox.Show(panel,
+            "VGCore откроет временную копию CDR в CorelDRAW. На время чтения редактирование в CorelDRAW будет заблокировано. Начать анализ?",
+            "Анализ через VGCore", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+        if (!adding && !analysisActive && !reviewActive && !preferences.Paused)
+            await AnalyzeOrderAsync(order, CdrAnalysisEngine.VgCore);
+    }
+
+    private async Task<QueueOrder?> AnalyzeOrderAsync(QueueOrder order, CdrAnalysisEngine engine = CdrAnalysisEngine.TraceDraw)
     {
         analysisActive = true;
-        panel.SetAnalysisActive(true);
+        panel.SetAnalysisActive(true, engine);
         try
         {
-            return await analyzer.AnalyzeAsync(order, updated => Dispatcher.InvokeAsync(() => panel.UpdateOrder(updated)).Task);
+            return await analyzer.AnalyzeAsync(order, updated => Dispatcher.InvokeAsync(() =>
+            {
+                activeAnalysisOrder = updated.Analysis?.State == CdrAnalysisState.Running ? updated : null;
+                panel.UpdateOrder(updated);
+                Render();
+            }).Task, engine);
         }
         catch (BridgeFailure error) { MessageBox.Show(panel, error.Message, "Print Hub"); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -505,7 +523,9 @@ public partial class App : Application
         finally
         {
             analysisActive = false;
+            activeAnalysisOrder = null;
             panel.SetAnalysisActive(false);
+            Render();
             await RefreshOrders();
         }
         return null;

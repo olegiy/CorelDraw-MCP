@@ -24,6 +24,7 @@ public partial class WidgetWindow : Window
     private bool dropTarget;
     private DemoOrders? lastOrders;
     private DemoPreferences? lastPreferences;
+    private QueueOrder? lastAnalysis;
     private bool demoMode;
     private RadialDropMenu? dropMenu;
 
@@ -96,7 +97,7 @@ public partial class WidgetWindow : Window
             return;
         dropTarget = active;
         if (lastOrders is not null && lastPreferences is not null)
-            Render(lastOrders, lastPreferences, demoMode);
+            Render(lastOrders, lastPreferences, demoMode, lastAnalysis);
     }
 
     private void StartGrip(object sender, MouseButtonEventArgs args)
@@ -129,15 +130,18 @@ public partial class WidgetWindow : Window
         if (gripMoved) Moved?.Invoke(offset);
     }
 
-    internal void Render(DemoOrders demo, DemoPreferences preferences, bool isDemo)
+    internal void Render(DemoOrders demo, DemoPreferences preferences, bool isDemo, QueueOrder? analysisOrder = null)
     {
         lastOrders = demo;
         lastPreferences = preferences;
+        lastAnalysis = analysisOrder;
         demoMode = isDemo;
         Opacity = 1 - preferences.WidgetTransparency / 100.0;
-        var state = dropTarget ? HubViewState.Intake : demo.State;
+        var state = analysisOrder is not null ? HubViewState.Analysis : dropTarget ? HubViewState.Intake : demo.State;
         bool compact = preferences.Diameter == 44;
-        var progress = Presentation.Progress(demo.Done, demo.Total);
+        var progress = analysisOrder?.Analysis is { } running
+            ? Presentation.Progress(running.Completed, analysisOrder.Paths.Count)
+            : Presentation.Progress(demo.Done, demo.Total);
         string amount = demo.Amount?.ToString("N0", CultureInfo.GetCultureInfo("ru-RU")) + " ₽";
         var ink = new SolidColorBrush((Color)ColorConverter.ConvertFromString(state switch
         {
@@ -204,7 +208,10 @@ public partial class WidgetWindow : Window
             HubViewState.Calculation => " · 14,25 м²",
             _ => ""
         };
-        Launcher.ToolTip = $"{DemoOrders.Labels[(int)state]}{detail}{(isDemo ? " · Демо" : " · Локальная очередь")}";
+        Launcher.ToolTip = analysisOrder?.Analysis is { Engine: CdrAnalysisEngine.VgCore } vgcore
+            ? $"Анализ через VGCore · {vgcore.Completed} из {analysisOrder.Paths.Count} файлов" +
+                (vgcore.Message is null ? "" : $"\n{vgcore.Message}")
+            : $"{DemoOrders.Labels[(int)state]}{detail}{(isDemo ? " · Демо" : " · Локальная очередь")}";
         System.Windows.Automation.AutomationProperties.SetName(Launcher, $"Открыть панель · {Launcher.ToolTip}");
     }
 

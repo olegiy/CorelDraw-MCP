@@ -151,10 +151,11 @@ function regions(page, roots, notes, marks) {
 function groupItems(file) {
   const pages = new Map();
   const refs = new Map();
+  const reference = file.backend === 'vgcore' ? /^vg:[1-9]\d*$/u : /^td:[1-9]\d*$/u;
   if (file.pages.length !== file.total_pages || file.pages.some((page,i) => page.page_index !== i + 1))
     throw Error('Снимок не содержит полный список страниц.');
   for (const item of file.items) {
-    if (!item || typeof item.ref !== 'string' || !/^td:[1-9]\d*$/u.test(item.ref) || refs.has(item.ref) ||
+    if (!item || typeof item.ref !== 'string' || !reference.test(item.ref) || refs.has(item.ref) ||
         typeof item.visible !== 'boolean' || typeof item.printable !== 'boolean' ||
         (item.page_index !== null && !file.pages[item.page_index - 1]) ||
         (item.parent !== null && (!refs.has(item.parent) || refs.get(item.parent).page_index !== item.page_index)))

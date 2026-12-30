@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 namespace PrintHub;
 
 public sealed record AnalyzedFile(string Name, int Pages, int Objects, int Warnings, string SourceSha256);
-internal sealed record BridgeProgress(string Phase, int Completed, string? JobId);
+internal sealed record BridgeProgress(string Phase, int Completed, string? JobId, string? Message = null);
 internal sealed record BridgeError(string Code, string Message, string? JobId);
 internal sealed record BridgeResult(AnalyzedFile[] Files);
 
@@ -23,35 +23,37 @@ internal sealed class BridgeClient
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     internal static async Task<BridgeResult> RunAsync(QueueOrder order, string requestId, string directory,
-        Func<BridgeProgress, Task> progress)
+        Func<BridgeProgress, Task> progress, bool vgcore = false)
     {
-        var start = CreateStartInfo("main.mjs", directory);
-        if (!File.Exists(Path.Combine(start.WorkingDirectory, "dist", "index.js")))
+        var start = vgcore ? CreateVgCoreStart(order, requestId, directory) : CreateStartInfo("main.mjs", directory);
+        if (!vgcore && !File.Exists(Path.Combine(start.WorkingDirectory, "dist", "index.js")))
             throw new BridgeFailure("BRIDGE_CONNECT", "Соберите локальный CorelDRAW MCP командой npm run build.");
-        if (!File.Exists(Path.Combine(start.WorkingDirectory, "node_modules", "@modelcontextprotocol", "client", "package.json")))
+        if (!vgcore && !File.Exists(Path.Combine(start.WorkingDirectory, "node_modules", "@modelcontextprotocol", "client", "package.json")))
             throw new BridgeFailure("BRIDGE_CONNECT", "Локальная зависимость MCP-клиента отсутствует. Подготовьте зависимости проекта.");
 
         using var process = new Process { StartInfo = start };
         try
         {
             if (!process.Start())
-                throw new BridgeFailure("BRIDGE_CONNECT", "Не удалось запустить локальный адаптер анализа.");
+                throw new BridgeFailure("BRIDGE_CONNECT", "Не удалось запустить локальный исполнитель анализа.");
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            throw new BridgeFailure("BRIDGE_CONNECT", "Не удалось запустить Node.js для локального анализа.");
+            throw new BridgeFailure("BRIDGE_CONNECT", vgcore ? "Не удалось запустить исполнитель VGCore." : "Не удалось запустить Node.js для локального анализа.");
         }
+        using var vgcoreClient = vgcore ? new VgCoreClientLifetime(process, directory) : null;
         var diagnostics = CopyDiagnosticsAsync(process.StandardError, Path.Combine(directory, "bridge-stderr.log"));
 
         var request = new { version = 1, requestId, orderId = order.OrderId, order.Revision, kind = "analyze",
             payload = new { paths = order.Paths } };
-        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, Json)).ConfigureAwait(false);
+        if (!vgcore) await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, Json)).ConfigureAwait(false);
         process.StandardInput.Close();
 
         BridgeResult? result = null;
         BridgeError? error = null;
         int completed = 0;
-        while (await process.StandardOutput.ReadLineAsync().ConfigureAwait(false) is string line)
+        string? lastInputPhase = null;
+        while (await ReadLine().ConfigureAwait(false) is string line)
         {
             using var document = JsonDocument.Parse(line);
             var message = document.RootElement;
@@ -69,6 +71,7 @@ internal sealed class BridgeClient
                         update.Completed >= completed && update.Completed <= order.Paths.Count &&
                         ValidJobId(update.JobId));
                     completed = update!.Completed;
+                    lastInputPhase = null;
                     await progress(update).ConfigureAwait(false);
                     break;
                 case "result":
@@ -99,6 +102,86 @@ internal sealed class BridgeClient
         await diagnostics.ConfigureAwait(false);
         Require(process.ExitCode == 0 && (result is not null || error is not null));
         return error is null ? result! : throw new BridgeFailure(error.Code, error.Message);
+
+        async Task<string?> ReadLine()
+        {
+            var pending = process.StandardOutput.ReadLineAsync();
+            if (vgcore)
+                while (await Task.WhenAny(pending, Task.Delay(350)).ConfigureAwait(false) != pending)
+                {
+                    if (completed >= order.Paths.Count) continue;
+                    string? phase = null, message = null;
+                    try
+                    {
+                        var statusPath = Path.Combine(directory, $"vgcore-{completed + 1}", "vgcore-input.json");
+                        using var stream = new FileStream(statusPath, FileMode.Open, FileAccess.Read,
+                            FileShare.ReadWrite | FileShare.Delete);
+                        var state = await JsonSerializer.DeserializeAsync<VgCoreInputState>(stream, Json).ConfigureAwait(false);
+                        phase = state?.Phase;
+                        if (state is not null && phase is not null)
+                        {
+                            phase += ":" + state.Reason;
+                            message = state.Phase switch
+                            {
+                                "locked" => "VGCore читает CDR. Редактирование в CorelDRAW заблокировано.",
+                                "dialog" => "Ответьте на диалог CorelDRAW, чтобы продолжить анализ.",
+                                "releasing" when !state.Responsive => "CorelDRAW не отвечает. Снятие блокировки ввода ещё не подтверждено.",
+                                "releasing" => "Завершается снятие блокировки ввода CorelDRAW.",
+                                "released" when state.InputEnabled && !state.Responsive =>
+                                    "Запрет ввода снят. Ответ CorelDRAW пока не подтверждён.",
+                                "released" when state.InputEnabled && state.Reason != "finished" =>
+                                    "Блокировка снята. Исход задания VGCore ещё не подтверждён.",
+                                _ => null
+                            };
+                        }
+                    }
+                    catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or JsonException) { }
+                    if (message is null || lastInputPhase == phase) continue;
+                    lastInputPhase = phase;
+                    await progress(new BridgeProgress("vgcore_input", completed, null, message)).ConfigureAwait(false);
+                }
+            return await pending.ConfigureAwait(false);
+        }
+    }
+
+    private sealed record VgCoreInputState(string Phase, bool InputEnabled, bool Responsive, string Reason);
+
+    private sealed class VgCoreClientLifetime(Process process, string directory) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (process.HasExited) return;
+            try { File.WriteAllText(Path.Combine(directory, "vgcore-panel-detached"), ""); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static ProcessStartInfo CreateVgCoreStart(QueueOrder order, string requestId, string directory)
+    {
+        var root = FindProject().FullName;
+        var configured = Environment.GetEnvironmentVariable("CORELDRAW_MCP_CSHARP_WORKER");
+        var candidates = string.IsNullOrWhiteSpace(configured)
+            ? new[] { Path.Combine(root, "worker", "CorelMcp.Worker", "bin", "Release", "net10.0-windows", "CorelMcp.Worker.exe"),
+                Path.Combine(root, "worker", "publish", "win-x64", "CorelMcp.Worker.exe") }
+            : [configured];
+        var executable = candidates.FirstOrDefault(path => Path.IsPathFullyQualified(path) && File.Exists(path));
+        if (executable is null)
+            throw new BridgeFailure("BRIDGE_CONNECT", "Для анализа через VGCore соберите C#-исполнитель CorelDRAW MCP.");
+        using var panel = Process.GetCurrentProcess();
+        File.WriteAllText(Path.Combine(directory, "vgcore-request.json"), JsonSerializer.Serialize(new
+        {
+            requestId, order.OrderId, order.Revision, order.Paths,
+            panel = new { panel.Id, StartTicks = panel.StartTime.ToUniversalTime().Ticks }
+        }, Json));
+        var start = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        start.ArgumentList.Add("--print-hub-vgcore");
+        start.ArgumentList.Add(directory);
+        return start;
     }
 
     internal static ProcessStartInfo CreateStartInfo(string script, params string[] arguments)

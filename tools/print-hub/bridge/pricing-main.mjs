@@ -47,6 +47,9 @@ try {
     const report=await read(join(root,r.reportId,'Расчёт.json'));
     if(report.id!==r.reportId || report.orderId!==r.orderId || !report.exportInput)
       throw Error('Для Excel выберите версию с подтверждённой стоимостью.');
+    if(report.exportInput.orders.some(order=>order.files.some(file=>
+      file.items.some(row=>row.refs?.some(ref=>ref.startsWith('vg:'))))))
+      throw Error('Для снимков VGCore доступен отчёт HTML и JSON. Превью для полного комплекта требует анализа через TraceDraw.');
     if(r.action==='excel') {
       if(!r.destination || !isAbsolute(r.destination)) throw Error('Выберите папку для выгрузки.');
       const {renderFilePreviews}=await import('./preview.mjs');

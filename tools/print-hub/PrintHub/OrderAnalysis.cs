@@ -9,9 +9,10 @@ using System.Threading.Tasks;
 namespace PrintHub;
 
 public enum CdrAnalysisState { Running, Analyzed, Review, Failed, Blocked }
+public enum CdrAnalysisEngine { TraceDraw, VgCore }
 
 public sealed record OrderAnalysis(string RequestId, CdrAnalysisState State, int Completed,
-    string? Message = null, IReadOnlyList<AnalyzedFile>? Files = null)
+    string? Message = null, IReadOnlyList<AnalyzedFile>? Files = null, CdrAnalysisEngine Engine = CdrAnalysisEngine.TraceDraw)
 {
     public static bool CanStart(QueueOrder order) =>
         order.Status == DraftStatus.Ready && order.ActiveJobId is null &&
@@ -22,22 +23,29 @@ public sealed record OrderAnalysis(string RequestId, CdrAnalysisState State, int
         order with { Analysis = order.Analysis with
         {
             State = CdrAnalysisState.Blocked,
-            Message = "Предыдущий сеанс прервался. Проверьте сохранённые задания MCP.",
+            Message = order.Analysis.Engine == CdrAnalysisEngine.VgCore
+                ? "Сеанс Print Hub прервался во время чтения через VGCore. Проверьте CorelDRAW и диагностику задания."
+                : "Предыдущий сеанс прервался. Проверьте сохранённые задания MCP.",
         }};
 }
 
 internal sealed class OrderAnalyzer(OrderStore store)
 {
-    internal async Task RecoverAsync(CancellationToken token)
+    internal async Task<string?> RecoverAsync(CancellationToken token)
     {
+        string? interruptedVgCoreOrder = null;
         foreach (var order in await store.ListAsync(token))
         {
-            if (order.Analysis?.State == CdrAnalysisState.Running)
-                await store.SaveAsync(OrderAnalysis.Interrupt(order), token);
+            if (order.Analysis?.State != CdrAnalysisState.Running) continue;
+            await store.SaveAsync(OrderAnalysis.Interrupt(order), token);
+            if (order.Analysis.Engine == CdrAnalysisEngine.VgCore)
+                interruptedVgCoreOrder ??= order.OrderId;
         }
+        return interruptedVgCoreOrder;
     }
 
-    internal async Task<QueueOrder?> AnalyzeAsync(QueueOrder selected, Func<QueueOrder, Task> display)
+    internal async Task<QueueOrder?> AnalyzeAsync(QueueOrder selected, Func<QueueOrder, Task> display,
+        CdrAnalysisEngine engine = CdrAnalysisEngine.TraceDraw)
     {
         var current = await store.LoadAsync(selected.OrderId);
         if (current is null || current.Revision != selected.Revision || !OrderAnalysis.CanStart(current))
@@ -52,7 +60,7 @@ internal sealed class OrderAnalyzer(OrderStore store)
         Directory.CreateDirectory(directory);
         current = current with {
             Revision = current.Analysis is null ? current.Revision : checked(current.Revision + 1),
-            Analysis = new(id, CdrAnalysisState.Running, 0), ResultRefs = [], Decision = null,
+            Analysis = new(id, CdrAnalysisState.Running, 0, Engine: engine), ResultRefs = [], Decision = null,
         };
         var running = current.Analysis!;
         await store.SaveAsync(current);
@@ -65,7 +73,7 @@ internal sealed class OrderAnalyzer(OrderStore store)
                 running = running with
                 {
                     Completed = update.Completed,
-                    Message = update.Phase == "timed_out" ? "MCP продолжает выполнение. Проверяю тот же номер задания." : null,
+                    Message = update.Message ?? (update.Phase == "timed_out" ? "MCP продолжает выполнение. Проверяю тот же номер задания." : null),
                 };
                 current = current with
                 {
@@ -74,7 +82,7 @@ internal sealed class OrderAnalyzer(OrderStore store)
                 };
                 await store.SaveAsync(current);
                 await display(current);
-            });
+            }, engine == CdrAnalysisEngine.VgCore);
 
             bool warnings = result.Files.Any(file => file.Warnings > 0);
             current = current with
@@ -91,7 +99,7 @@ internal sealed class OrderAnalyzer(OrderStore store)
         }
         catch (BridgeFailure error)
         {
-            bool blocked = error.Code is "OUTCOME_UNCERTAIN" or "INCOMPLETE_REPORT" or "BRIDGE_FAILED";
+            bool blocked = error.Code is "OUTCOME_UNCERTAIN" or "INCOMPLETE_REPORT" or "BRIDGE_FAILED" or "ABANDONED_MUTEX";
             current = current with
             {
                 ActiveJobId = blocked ? current.ActiveJobId : null,

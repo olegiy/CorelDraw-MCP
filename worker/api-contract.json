@@ -351,6 +351,25 @@
     },
     {
       "interface": "IVGApplication",
+      "member": "OpenDocumentAsCopy",
+      "clr_signature": "VGCore.Document OpenDocumentAsCopy(System.String, VGCore.StructOpenOptions)",
+      "sdk_url": "https://community.coreldraw.com/sdk/api/draw/25/m/application.opendocumentascopy?lang=cpp",
+      "live_status": "verified_print_hub_vgcore",
+      "parameters": [
+        { "name": "FileName", "type": "System.String", "optional": false, "default": "<none>" },
+        { "name": "Options", "type": "VGCore.StructOpenOptions", "optional": true, "default": "null" }
+      ]
+    },
+    {
+      "interface": "IVGApplication",
+      "member": "CreateStructOpenOptions",
+      "clr_signature": "VGCore.StructOpenOptions CreateStructOpenOptions()",
+      "sdk_url": "https://community.coreldraw.com/sdk/api/designer/26/m/application.createstructopenoptions",
+      "live_status": "verified_print_hub_vgcore",
+      "parameters": []
+    },
+    {
+      "interface": "IVGApplication",
       "member": "OpenDocument",
       "clr_signature": "VGCore.Document OpenDocument(System.String, Int32)",
       "sdk_url": "https://community.coreldraw.com/sdk/api/draw/27/m/application.opendocument?lang=cs",

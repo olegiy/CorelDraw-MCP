@@ -16,6 +16,7 @@ public partial class DockWindow : Window
     private readonly bool demoMode;
     private bool rendering;
     private bool analysisActive;
+    private CdrAnalysisEngine activeEngine;
     private bool reviewActive;
     private bool updatingRows;
     private TabItem? tabBeforeSettings;
@@ -28,6 +29,7 @@ public partial class DockWindow : Window
     internal event Action<string>? RemoveRequested;
     internal event Action? ClearRequested;
     internal event Action<QueueOrder>? AnalysisRequested;
+    internal event Action<QueueOrder>? VgCoreAnalysisRequested;
     internal event Action<QueueOrder, PositionBinding?, PositionAnswer?, VersionAnswer?>? ReviewRequested;
     internal event Action? ExitRequested;
 
@@ -56,7 +58,8 @@ public partial class DockWindow : Window
             ModeLabel.Text = "Локальная очередь CDR";
             DemoPicker.Visibility = DemoTotal.Visibility = AutoRun.Visibility = Queue.Visibility =
                 QuestionsTab.Visibility = HistoryTab.Visibility = Visibility.Collapsed;
-            RealQueue.Visibility = RemoveButton.Visibility = AnalyzeButton.Visibility = ClearButton.Visibility = Visibility.Visible;
+            RealQueue.Visibility = RemoveButton.Visibility = AnalyzeButton.Visibility =
+                AnalyzeVgCoreButton.Visibility = ClearButton.Visibility = Visibility.Visible;
         }
         WidgetTransparency.Value = preferences.WidgetTransparency;
         UpdateTransparencyLabel();
@@ -153,9 +156,10 @@ public partial class DockWindow : Window
         finally { updatingRows = false; }
     }
 
-    internal void SetAnalysisActive(bool active)
+    internal void SetAnalysisActive(bool active, CdrAnalysisEngine engine = CdrAnalysisEngine.TraceDraw)
     {
         analysisActive = active;
+        activeEngine = engine;
         RenderOrder();
     }
 
@@ -187,11 +191,12 @@ public partial class DockWindow : Window
         ? decision.Questions == 0 ? "Разбор ожидает проверки" : $"Уточнить · {decision.Questions}"
         : order.Analysis?.State switch
     {
-        CdrAnalysisState.Running => "Анализ CDR",
+        CdrAnalysisState.Running => order.Analysis.Engine == CdrAnalysisEngine.VgCore ? "Анализ через VGCore" : "Анализ CDR",
         CdrAnalysisState.Analyzed => "CDR прочитаны",
         CdrAnalysisState.Review => "CDR прочитаны с замечаниями",
         CdrAnalysisState.Failed => "Анализ остановлен",
-        CdrAnalysisState.Blocked => "Требуется проверка задания MCP",
+        CdrAnalysisState.Blocked => order.Analysis.Engine == CdrAnalysisEngine.VgCore
+            ? "Задание VGCore требует проверки" : "Требуется проверка задания MCP",
         _ => StatusLabel(order.Status)
     };
 
@@ -208,11 +213,14 @@ public partial class DockWindow : Window
     private void RenderOrder()
     {
         var order = SelectedOrder;
-        Status.Text = preferences.Paused ? "Очередь на паузе" : "Черновики заказов";
+        Status.Text = analysisActive && activeEngine == CdrAnalysisEngine.VgCore ? "Идёт анализ через VGCore" :
+            preferences.Paused ? "Очередь на паузе" : "Черновики заказов";
         OrderName.Text = order is null ? "Очередь пуста" : SourceName(order.Paths[0]);
         var analysis = order?.Analysis;
         Summary.Text = order is null ? "Добавьте CDR или папку." : analysis?.State == CdrAnalysisState.Running
             ? $"Прочитано {analysis.Completed} из {order.Paths.Count} файлов" : AnalysisLabel(order);
+        if (analysis is { State: CdrAnalysisState.Running, Engine: CdrAnalysisEngine.VgCore, Message: { } vgcore })
+            Summary.Text += $"\n{vgcore}";
         if (order?.Decision is { } decision)
         {
             var positions = decision.Positions.Where(position => position.VersionRole != "assignment").ToArray();
@@ -234,12 +242,15 @@ public partial class DockWindow : Window
                 .Concat(order.Decision?.Positions.Where(position => position.VersionRole != "assignment" && position.PrintArea.HasValue)
                     .Select(position => $"{position.FileName} · стр. {position.Binding.PageIndex} · " +
                         $"{(position.OrderArea.HasValue ? "площадь заказа" : "по макету")} · {Area(position.OrderArea ?? position.PrintArea!.Value)}") ?? [])
-                .Concat(analysis?.Message is string message ? [message] : [])
+                .Concat(analysis?.Message is string message &&
+                    analysis is not { State: CdrAnalysisState.Running, Engine: CdrAnalysisEngine.VgCore } ? [message] : [])
                 .Concat(order.ActiveJobId is string jobId ? [$"Задание MCP · {jobId}"] : [])
+                .Concat(analysis?.Engine == CdrAnalysisEngine.VgCore ? [$"Задание VGCore · {analysis.RequestId}"] : [])
                 .Concat(order.ResultRefs));
         Progress.Visibility = analysis?.State == CdrAnalysisState.Running ? Visibility.Visible : Visibility.Collapsed;
         Progress.Value = order is not null && analysis is not null ? Presentation.Progress(analysis.Completed, order.Paths.Count) ?? 0 : 0;
         AnalyzeButton.IsEnabled = !analysisActive && !reviewActive && !preferences.Paused && order is not null && OrderAnalysis.CanStart(order);
+        AnalyzeVgCoreButton.IsEnabled = AnalyzeButton.IsEnabled;
         AnalyzeButton.Content = analysis?.State == CdrAnalysisState.Failed ? "Анализ новой ревизии" : "Анализировать CDR";
         bool canReview = OrderDecision.CanReview(order);
         ReviewButton.Visibility = canReview ? Visibility.Visible : Visibility.Collapsed;
@@ -269,6 +280,11 @@ public partial class DockWindow : Window
     {
         if (RealQueue.SelectedItem is OrderRow row)
             AnalysisRequested?.Invoke(row.Order);
+    }
+
+    private void AnalyzeVgCore(object sender, RoutedEventArgs args)
+    {
+        if (SelectedOrder is { } order) VgCoreAnalysisRequested?.Invoke(order);
     }
 
     private void ReviewOrder(object sender, RoutedEventArgs args)

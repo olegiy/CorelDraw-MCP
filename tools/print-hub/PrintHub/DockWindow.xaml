@@ -134,6 +134,8 @@
                                      SelectionChanged="SelectOrder" AutomationProperties.Name="Очередь черновиков" />
                             <Button x:Name="AnalyzeButton" Visibility="Collapsed" Content="Анализировать CDR"
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Click="AnalyzeOrder" />
+                            <Button x:Name="AnalyzeVgCoreButton" Visibility="Collapsed" Content="Анализировать через VGCore"
+                                    Margin="0,8,0,0" HorizontalAlignment="Left" Click="AnalyzeVgCore" />
                             <Button x:Name="ReviewButton" Visibility="Collapsed" Content="Разобрать заказ"
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Click="ReviewOrder" />
                             <Button x:Name="PricingButton" Visibility="Collapsed" Content="Стоимость и отчёты"

@@ -6,16 +6,20 @@ namespace PrintHub.Tests;
 
 public sealed class AnalysisStateTests
 {
-    [Fact]
-    public void RestartBlocksInterruptedAnalysisAndKeepsJobId()
+    [Theory]
+    [InlineData(CdrAnalysisEngine.TraceDraw)]
+    [InlineData(CdrAnalysisEngine.VgCore)]
+    public void RestartBlocksInterruptedAnalysisAndKeepsJobId(CdrAnalysisEngine engine)
     {
         string jobId = Guid.NewGuid().ToString();
         var interrupted = new QueueOrder(1, "test", 2, ["C:\\test.cdr"], DraftStatus.Ready, jobId, [], [],
-            Analysis: new OrderAnalysis(Guid.NewGuid().ToString("N"), CdrAnalysisState.Running, 0));
+            Analysis: new OrderAnalysis(Guid.NewGuid().ToString("N"), CdrAnalysisState.Running, 0, Engine: engine));
         Assert.False(OrderAnalysis.CanStart(interrupted));
         var afterRestart = OrderAnalysis.Interrupt(interrupted);
         Assert.Equal(jobId, afterRestart.ActiveJobId);
         Assert.Equal(CdrAnalysisState.Blocked, afterRestart.Analysis!.State);
+        Assert.Equal(engine, afterRestart.Analysis.Engine);
+        Assert.Equal(interrupted.Analysis!.RequestId, afterRestart.Analysis.RequestId);
         Assert.False(OrderAnalysis.CanStart(afterRestart));
         Assert.Equal(2, afterRestart.Revision);
     }
