@@ -117,6 +117,7 @@ test('Экспорт связывает копии и JSON, защищает HTM
   files[2].items = [{ ...item, material: 'Бумага' }];
   files[3].items = [{ ...item, kind: 'наклейка', cut: 'да', quantity: null }];
   const data = batch(files.slice(0,3));
+  data.currency = 'USD';
   data.orders[0].name = '=1+2 " <script>alert(1)</script>';
   data.orders.push({ ...order, files: [files[3]] });
   data.prices = [{ material: 'пленка', cut: 'нет', rate: 200 },{ material: 'Бумага', cut: 'нет', rate: 0 }];
@@ -128,6 +129,10 @@ test('Экспорт связывает копии и JSON, защищает HTM
   assert(index.includes('&lt;script&gt;'));
   const book = await readFile(join(dest,'Сводный расчёт.xlsx'));
   const zip = await createRequire(join(runtime,'package.json'))('jszip').loadAsync(book);
+  const textParts = zip.file(/^xl\/(sharedStrings|worksheets\/sheet\d+)\.xml$/u);
+  const workbookText = (await Promise.all(textParts.map(part=>part.async('string')))).join('');
+  assert.match(workbookText, /Ставка, \$\/м²/u);
+  assert.doesNotMatch(workbookText, /₽/u);
   const linkedCopies = new Set();
   for (const [sheet,count] of [[1,5],[2,12],[5,3]]) {
     const xml = await zip.file('xl/worksheets/sheet'+sheet+'.xml').async('string');
@@ -147,9 +152,11 @@ test('Экспорт связывает копии и JSON, защищает HTM
   for (const dir of dirs) {
     const folder = join(dest,dir.name);
     const result = orderReport.parse(await json(join(folder,'Расчёт.json')));
+    assert.equal(result.units.currency,'USD');
     const html = await readFile(join(folder,'Расчёт.html'),'utf8');
     assert(!html.includes('<script>'));
     const multiple = result.files.length === 3;
+    if (multiple) assert.match(html,/80,00 \$/u);
     assert.equal(result.totals.price, multiple ? 80 : null);
     assert.equal(new Set(result.files.map(f=>f.cdr)).size,result.files.length);
     for (const row of result.files) {
@@ -161,6 +168,7 @@ test('Экспорт связывает копии и JSON, защищает HTM
       assert(html.includes(`href="${local}">пример #1.cdr</a>`));
       assert.equal(row.json,row.cdr.replace(/\.cdr$/,'.json'));
       const f = fileReport.parse(await json(join(folder,row.json)));
+      assert.equal(f.units.currency,'USD');
       assert.equal(await digest(join(folder,row.cdr)),row.sha256);
       assert.equal(await digest(f.source.path),row.sha256);
       assert.deepEqual(f.totals,row.totals);

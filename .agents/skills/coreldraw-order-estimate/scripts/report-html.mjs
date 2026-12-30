@@ -1,4 +1,5 @@
 import { sum } from './report-model.mjs';
+import { currencySymbol } from './currency.mjs';
 
 export const format = (n, digits = 3) => n.toLocaleString('ru-RU', {
   minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false,
@@ -8,7 +9,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c =>
 const link = (path, label) => `<a href="${esc(path.split('/').map(encodeURIComponent).join('/'))}">${esc(label)}</a>`;
 const tag = status => `<span class="tag ${status === 'Рассчитано' ? 'ok' : status === 'Проверить' ? 'check' : 'hold'}">${status}</span>`;
 const area = n => `${format(n, 6)} м²`;
-const money = n => n == null ? 'Не определена' : format(n, 2) + ' ₽';
+const money = (n,currency) => n == null ? 'Не определена' : format(n, 2) + ' ' + currencySymbol(currency);
 const list = rows => `<ul>${rows.map(s => `<li>${esc(s)}</li>`).join('')}</ul>`;
 
 function shell(title, navigation, body) {
@@ -101,5 +102,5 @@ export function orderHtml(report, files) {
   return shell(report.name, link('../index.html','Все заказы')+link('Расчёт.json','JSON заказа')+link('../Сводный расчёт.xlsx','Excel'),
     `<header><h1>${esc(report.name)}</h1>${tag(report.status)}</header>`+
     stats([['Предварительная площадь',area(report.totals.preliminary_area)],['Из неё спорно',area(report.totals.unresolved_area)],
-      ['Стоимость',money(report.totals.price)]])+files.map(section).join(''));
+      ['Стоимость',money(report.totals.price,report.units.currency)]])+files.map(section).join(''));
 }

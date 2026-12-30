@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { Workbook, SpreadsheetFile, FileBlob } from '@oai/artifact-tool';
 
-const { orders, prices, previews = {} } = JSON.parse(await readFile('input.json', 'utf8'));
+const { orders, prices, previews = {}, symbol } = JSON.parse(await readFile('input.json', 'utf8'));
 const wb = Workbook.create({ defaultFont: 'Helvetica Neue' });
 const [summary, positions, materials, cutting, review, rates] =
   ['Заказы','Позиции','Материалы','Резка','Невыясненное','Прайс'].map(name => wb.worksheets.add(name));
@@ -85,7 +85,8 @@ function states(s, address) {
     block.conditionalFormats.add('containsText',{text:label,format:{fill,font:{color}}});
 }
 
-const rateEnd = sheet(rates,'Ставки за печать',['Материал','Резка','Ставка, ₽/м²'],[38,18,24],tariffs);
+const rateLabel = `Ставка, ${symbol}/м²`, priceLabel = `Стоимость, ${symbol}`;
+const rateEnd = sheet(rates,'Ставки за печать',['Материал','Резка',rateLabel],[38,18,24],tariffs);
 if (tariffs.length) {
   const cells = 'D6:D'+rateEnd;
   range(rates,cells).format.fill = '#FFF1C9';
@@ -95,7 +96,7 @@ range(rates,'B'+(rateEnd+2)).values = [['Введите ставку для из
 
 const withPreviews = records.some(({row})=>row.preview_png);
 sheet(positions,'Расчёт по позициям',
-  ['Заказ','Копия CDR','Стр.','Метод','Материал','Резка','Ширина, мм','Высота, мм','Припуск, мм','В файле, шт.','Тираж, шт.','В файле, м²','Оценка, м²','Спорно, м²','Статус','Ставка, ₽/м²','Стоимость, ₽','Изделия в блоке, м²','Печать блока, м²','Данные'],
+  ['Заказ','Копия CDR','Стр.','Метод','Материал','Резка','Ширина, мм','Высота, мм','Припуск, мм','В файле, шт.','Тираж, шт.','В файле, м²','Оценка, м²','Спорно, м²','Статус',rateLabel,priceLabel,'Изделия в блоке, м²','Печать блока, м²','Данные'],
   [32,34,8,36,24,16,14,14,13,12,12,15,15,15,19,15,17,17,17,12],
   records.map(({row:r})=>[null,null,r.page,r.method,materialNames.get(key(r.material))??'Не указан',r.cut??'Не уточнена',
     r.width,r.height,r.allowance_mm,r.placed,r.quantity,null,null,null,r.status,null,null,r.products_area,null,null]));
@@ -145,7 +146,7 @@ states(positions,'P6:P'+last);
 range(positions,'B'+(last+2)).values = [['При пустом тираже в оценку входит один размещённый комплект. Для спорных позиций стоимость не начисляется.']];
 
 const end = sheet(summary,'Площадь и стоимость заказов',
-  ['Заказ','Файлов CDR','В файлах, м²','Оценка, м²','Из неё спорно, м²','Стоимость, ₽','Статус','Данные'],
+  ['Заказ','Файлов CDR','В файлах, м²','Оценка, м²','Из неё спорно, м²',priceLabel,'Статус','Данные'],
   [40,12,17,17,18,18,21,12],orders.map(({report:r})=>[null,r.files.length,null,null,null,null,r.status,null]));
 link(summary,'B3','index.html','Открыть все заказы в браузере');
 let first = 6;

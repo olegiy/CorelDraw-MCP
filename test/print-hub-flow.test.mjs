@@ -17,11 +17,11 @@ function call(script,data) {
   return JSON.parse(sub.stdout);
 }
 
-function fixture(t) {
-  const directory=mkdtempSync(join(tmpdir(),'print-hub-flow-'));
-  t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const orderId='flow-test', requestId='a'.repeat(32), revision=1;
-  const source=join(directory,'Контрольный.cdr');
+function fixture(t, parent, orderId='flow-test') {
+  const directory=parent ?? mkdtempSync(join(tmpdir(),'print-hub-flow-'));
+  if (!parent) t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const requestId='a'.repeat(32), revision=1;
+  const source=join(directory,orderId+'-Контрольный.cdr');
   const bytes='Собственный тестовый оригинал';
   writeFileSync(source,bytes);
   const sha=createHash('sha256').update(bytes).digest('hex');
@@ -82,4 +82,36 @@ test('недоступный снимок и ошибка записи отчё�
   writeFileSync(f.snapshotPath,'{');
   assert(f.decide().error);
   assert.equal(readFileSync(f.source,'utf8'),f.bytes);
+});
+
+test('ручные ставки сохраняют валюту и дневные суммы отдельно по валютам',t=>{
+  const euro=fixture(t);
+  const ruble=fixture(t,euro.directory,'rub-order');
+  for (const f of [euro,ruble]) {
+    const before=f.decide().decision;
+    f.store(f.decide([{binding:before.positions[0].binding,quantity:1,material:'Матовая плёнка',
+      cut:'no',note:'Параметры контрольной позиции'}]).decision);
+  }
+  const rub=ruble.price('calculate',{approved:true});
+  assert.equal(rub.history[0].currency,'RUB');
+  assert.equal(rub.history[0].total,1200);
+  const manual={version:'Ручные ставки',unit:'EUR/m2',rates:[{material:'Матовая плёнка',cut:'нет',rate:800}]};
+  assert.match(euro.price('calculate',{priceList:manual,approved:true}).error,/или выберите прайс/u);
+  assert.match(euro.price('calculate',{pricePath:undefined,priceList:{...manual,unit:'ABC/m2'},approved:true}).error,/валюта/u);
+
+  const result=euro.price('calculate',{pricePath:undefined,priceList:manual,approved:true});
+  assert.deepEqual(result.rateKeys,[{material:'Матовая плёнка',cut:'нет'}]);
+  assert.equal(result.defaultCurrency,'RUB');
+  for (const code of ['RUB','EUR','USD','AMD','AZN','BYN','KZT','KGS','MDL','TJS','TMT','UZS'])
+    assert(result.currencies.some(currency=>currency.code===code),code);
+  assert.equal(result.dailyByCurrency.RUB,1200);
+  assert.equal(result.dailyByCurrency.EUR,1920);
+  const saved=result.history.find(report=>report.id===result.calculatedReportId);
+  assert.equal(saved.currency,'EUR');
+  assert.equal(saved.total,1920);
+  const report=JSON.parse(readFileSync(join(saved.directory,'Расчёт.json'),'utf8'));
+  assert.equal(report.currency,'EUR');
+  assert.equal(report.exportInput.currency,'EUR');
+  assert.match(readFileSync(join(saved.directory,'Расчёт.html'),'utf8'),/Ставка, €\/м²/u);
+  assert.equal(euro.price('history',{}).history[0].id,saved.id);
 });

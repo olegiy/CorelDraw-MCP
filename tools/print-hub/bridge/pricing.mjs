@@ -1,18 +1,32 @@
 import { z } from 'zod';
 import { manifest, calculateFile, summarize, keyFor } from '../../../.agents/skills/coreldraw-order-estimate/scripts/report-model.mjs';
+import { currencies, defaultCurrency } from '../../../.agents/skills/coreldraw-order-estimate/scripts/currency.mjs';
 
 const tariff = z.strictObject({
-  version:z.string().trim().min(1).max(120), unit:z.literal('RUB/m2'),
+  version:z.string().trim().min(1).max(120), unit:z.enum(currencies.map(({code})=>code+'/m2')),
   rates:z.array(z.strictObject({material:z.string().trim().min(1), cut:z.enum(['да','нет']),
     rate:z.number().nonnegative()})).min(1),
 });
 const cut = value => value === 'yes' ? 'да' : value === 'no' ? 'нет' : null;
 export const rulesVersion = '1.0';
 
+export function rateKeys(decision) {
+  const keys = new Map();
+  for (const p of decision.positions) {
+    if (p.versionRole === 'assignment' || !p.method || !p.widthMm || !p.heightMm || !p.material || !cut(p.cut)) continue;
+    const row = {material:p.material,cut:cut(p.cut)};
+    const key = keyFor(row);
+    if (!keys.has(key)) keys.set(key,row);
+  }
+  return [...keys.values()];
+}
+
 export function calculatePrice(decision, snapshots, priceList, approved, generatedAt = new Date().toISOString()) {
   const price = tariff.safeParse(priceList);
-  if (!price.success) throw Error('Проверьте прайс. Нужны версия и ставки в рублях за м² по материалу и резке.');
-  const {version, rates:prices} = price.data;
+  if (!price.success) throw Error('Проверьте прайс. Нужны версия, поддерживаемая валюта и ставки за м² по материалу и резке.');
+  const {version, unit, rates:prices} = price.data;
+  const currency = unit.slice(0,3);
+  const denomination = currency === defaultCurrency ? {} : {currency};
   const rates = new Map(prices.map(row => [keyFor(row),row.rate]));
   if (rates.size !== prices.length) throw Error('В прайсе повторяется ставка для материала и резки.');
   const order = { name: snapshots[0].path.split(/[\\/]/u).at(-1), customer:'Не указан' };
@@ -61,15 +75,15 @@ export function calculatePrice(decision, snapshots, priceList, approved, generat
   const input = {orders:[{...order,files:snapshots.flatMap((source,i) => groups[i].length ? [{
     path:source.path,sha256:source.source_sha256,pages:source.pages,items:groups[i],
     warnings:source.warnings,analysis_jobs:source.analysis_jobs,
-  }] : [])}],prices};
+  }] : [])}],prices,...denomination};
   const parsed = input.orders[0].files.length ? manifest.parse(input) : null;
-  const reports = parsed?.orders[0].files.map(file => calculateFile(file,order,rates,generatedAt)) ?? [];
+  const reports = parsed?.orders[0].files.map(file => calculateFile(file,order,rates,generatedAt,currency)) ?? [];
   const summary = reports.length ? summarize(reports.map((file,i)=>({...file,copy:{cdr:'source-'+i,json:'data-'+i}}))) : null;
   const total = approved && !issues.length ? summary?.totals.price ?? null : null;
   const files = reports.map(f => ({source:f.source,positions:f.items.map(row => ({...row,
     price:approved ? row.price : null})),questions:f.questions,warnings:f.warnings}));
   return {reportVersion:2,orderId:decision.orderId,revision:decision.revision,generatedAt,
-    rulesVersion:decision.rulesVersion ?? rulesVersion,priceVersion:version,
+    rulesVersion:decision.rulesVersion ?? rulesVersion,priceVersion:version,...denomination,
     approved,total,area:summary?.totals.confirmed_order_area ?? null,preliminaryArea:summary?.totals.preliminary_area ?? null,
     issues:[...new Set(issues)],files,assignment:preceding.map(b=>({binding:b,path:snapshots[b.fileIndex].path})),
     versions:decision.versions,answers:decision.answers,priceList:price.data,

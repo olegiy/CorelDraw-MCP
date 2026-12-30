@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { manifest, calculateFile, keyFor, fileReport, summarize, schema } from './report-model.mjs';
 import { orderHtml, indexHtml, format } from './report-html.mjs';
 import { materialKey } from './estimate.mjs';
+import { currencySymbol, defaultCurrency } from './currency.mjs';
 
 export const runtime = process.env.CODEX_SPREADSHEET_RUNTIME ||
   join(homedir(), '.cache', 'codex-runtimes', 'codex-primary-runtime', 'dependencies', 'node');
@@ -53,8 +54,8 @@ function label(report) {
   return `[${area} м²${cut}${status === 'Рассчитано' ? '' : ' ПРОВЕРИТЬ'}]`;
 }
 
-function buildOrder({ name, customer, files }, rates, now, folders) {
-  const reports = files.map(f => calculateFile(f, { name, customer }, rates, now));
+function buildOrder({ name, customer, files }, rates, now, folders, currency) {
+  const reports = files.map(f => calculateFile(f, { name, customer }, rates, now, currency));
   const materials = new Map();
   for (const f of reports) {
     const keys = new Set(f.items.map(r => materialKey(r.material)));
@@ -80,7 +81,7 @@ function buildOrder({ name, customer, files }, rates, now, folders) {
   return { dir, report, files: checked };
 }
 
-async function workbook(orders, prices, previews) {
+async function workbook(orders, prices, previews, currency) {
   if (!hasRuntime) throw Error('Для Excel требуется среда Codex с пакетом @oai/artifact-tool.');
   const work = await mkdtemp(join(tmpdir(), 'corelmcp-xlsx-'));
   const modules = join(work, 'node_modules');
@@ -89,7 +90,7 @@ async function workbook(orders, prices, previews) {
   try {
     await symlink(join(runtime, 'node_modules'), modules, process.platform === 'win32' ? 'junction' : 'dir');
     await copyFile(new URL('./workbook.mjs', import.meta.url), builder, constants.COPYFILE_EXCL);
-    await save(join(work, 'input.json'), json({ orders, prices, previews }));
+    await save(join(work, 'input.json'), json({ orders, prices, previews, symbol:currencySymbol(currency) }));
     await promisify(execFile)(node, [builder], { cwd: work, windowsHide: true, shell: false, timeout: 180000 });
     return await readFile(output);
   } finally {
@@ -101,7 +102,7 @@ async function workbook(orders, prices, previews) {
 }
 
 export async function exportOrders(input, destination, {renderPreviews} = {}) {
-  const { orders, prices } = manifest.parse(input);
+  const { orders, prices, currency = defaultCurrency } = manifest.parse(input);
   const root = resolve(destination);
   if (existsSync(root)) throw Error('Для выгрузки укажите новую папку. Замена файлов запрещена.');
   await plainPath(dirname(root));
@@ -120,7 +121,7 @@ export async function exportOrders(input, destination, {renderPreviews} = {}) {
   const rates = new Map(prices.map(p => [keyFor(p), p.rate]));
   if (rates.size !== prices.length) throw Error('Повтор тарифа для материала и резки.');
   const now = new Date().toISOString(), folders = new Set();
-  const batch = orders.map(o => buildOrder(o, rates, now, folders));
+  const batch = orders.map(o => buildOrder(o, rates, now, folders, currency));
   const png = new Map();
   const embedded = {};
   if (renderPreviews) {
@@ -140,7 +141,7 @@ export async function exportOrders(input, destination, {renderPreviews} = {}) {
       fileReport.parse(f);
     }
   }
-  const book = await workbook(batch, prices, embedded);
+  const book = await workbook(batch, prices, embedded, currency);
   await mkdir(root);
   for (const { dir, report, files } of batch) {
     const folder = join(root, dir);

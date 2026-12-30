@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import * as z from 'zod';
 import { estimate, materialKey } from './estimate.mjs';
+import { currencies, defaultCurrency } from './currency.mjs';
 
 const text = z.string().min(1).max(2000).regex(/\S/);
 const positive = z.number().positive();
@@ -46,12 +47,14 @@ const file = z.strictObject({
   analysis_jobs: z.array(text).default([]),
 });
 const tariff = z.strictObject({ material: text, cut, rate: z.number().nonnegative() });
+const currency = z.enum(currencies.map(({code})=>code));
 export const manifest = z.strictObject({
   orders: z.array(z.strictObject({ name: text, customer: text, files: z.array(file).min(1) })).min(1),
   prices: z.array(tariff).default([]),
+  currency: currency.optional(),
 });
 
-const units = z.strictObject({ length: z.literal('mm'), area: z.literal('m2'), currency: z.literal('RUB') });
+const units = z.strictObject({ length: z.literal('mm'), area: z.literal('m2'), currency });
 const totals = z.strictObject({
   file_area: positive, preliminary_area: positive, unresolved_area: z.number().nonnegative(),
   confirmed_order_area: positive.nullable(), price: z.number().nonnegative().nullable(),
@@ -97,7 +100,7 @@ const worst = rows => status.options.findLast(s => rows.some(r => r.status === s
 const normalize = r => ({ ...r, quantity: r.quantity ?? undefined, cut: r.cut ?? undefined, material: r.material ?? undefined });
 const amount = rows => rows.some(r => r.price == null) ? null : sum(rows, 'price');
 
-export function calculateFile(input, order, rates, generated_at) {
+export function calculateFile(input, order, rates, generated_at, currency = defaultCurrency) {
   const f = structuredClone(input);
   const known = new Set(f.items.map(i => i.id));
   const indices = new Set(f.pages.map(p => p.page_index));
@@ -136,7 +139,7 @@ export function calculateFile(input, order, rates, generated_at) {
   });
   const state = worst(items);
   return { type: 'cdr', schema_version: '1.0', rules_version: '1.0', generated_at,
-    units: { length: 'mm', area: 'm2', currency: 'RUB' }, order, status: state,
+    units: { length: 'mm', area: 'm2', currency }, order, status: state,
     source: { original_name: basename(f.path), path: f.path, sha256: f.sha256 },
     pages: f.pages, items, versions: f.versions, comparison: result.comparison ?? null,
     assignment: f.assignment, compositionConfirmed: f.compositionConfirmed,
