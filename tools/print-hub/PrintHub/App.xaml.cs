@@ -470,6 +470,14 @@ public partial class App : Application
         }
     }
 
+    internal void ShowPricing(Window owner, QueueOrder order)
+    {
+        if (adding || analysisActive || reviewActive) return;
+        adding = true;
+        try { new PricingWindow(order) { Owner = owner }.ShowDialog(); }
+        finally { adding = false; }
+    }
+
     private async void RemoveOrder(string orderId)
     {
         if (adding || analysisActive || reviewActive || MessageBox.Show(panel, "Удалить только черновик? Исходные файлы останутся на месте.",

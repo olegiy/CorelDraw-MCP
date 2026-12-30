@@ -133,6 +133,8 @@
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Click="AnalyzeOrder" />
                             <Button x:Name="ReviewButton" Visibility="Collapsed" Content="Разобрать заказ"
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Click="ReviewOrder" />
+                            <Button x:Name="PricingButton" Visibility="Collapsed" Content="Стоимость и отчёты"
+                                    Margin="0,8,0,0" HorizontalAlignment="Left" Click="OpenPricing" />
                             <Button x:Name="RemoveButton" Visibility="Collapsed" Content="Удалить черновик"
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Click="RemoveOrder" />
                         </StackPanel>

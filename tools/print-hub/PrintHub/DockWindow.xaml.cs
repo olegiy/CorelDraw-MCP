@@ -208,6 +208,8 @@ public partial class DockWindow : Window
         ReviewButton.Visibility = canReview ? Visibility.Visible : Visibility.Collapsed;
         ReviewButton.Content = order?.Decision is null ? "Разобрать заказ" : "Повторить разбор снимков";
         ReviewButton.IsEnabled = !analysisActive && !reviewActive && canReview;
+        PricingButton.Visibility = order?.Decision is null ? Visibility.Collapsed : Visibility.Visible;
+        PricingButton.IsEnabled = !analysisActive && !reviewActive;
         ReviewTab.Visibility = canReview ? Visibility.Visible : Visibility.Collapsed;
         ReviewTab.Header = order?.Decision is { Questions: > 0 } decision ? $"Уточнить {decision.Questions}" : "Уточнения";
         QuestionReview.ShowDecision(order?.Decision);
@@ -231,6 +233,15 @@ public partial class DockWindow : Window
     {
         if (SelectedOrder is QueueOrder order)
             ReviewRequested?.Invoke(order, null, null, null);
+    }
+
+    private void OpenPricing(object sender, RoutedEventArgs args)
+    {
+        if (SelectedOrder is { Decision: not null } order)
+        {
+            if (Application.Current is App app)
+                app.ShowPricing(this, order);
+        }
     }
 
     private void RemoveOrder(object sender, RoutedEventArgs args)
