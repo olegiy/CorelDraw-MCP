@@ -18,7 +18,7 @@ public sealed record QueueOrder(
     IReadOnlyList<string> Questions,
     IReadOnlyList<string> ResultRefs,
     DateTimeOffset AddedAt = default,
-    IReadOnlyList<FolderSnapshot>? Folders = null, OrderAnalysis? Analysis = null);
+    IReadOnlyList<FolderSnapshot>? Folders = null, OrderAnalysis? Analysis = null, OrderDecision? Decision = null);
 
 public sealed record QueueContents(IReadOnlyList<QueueOrder> Orders, IReadOnlyList<string> UnreadableDrafts,
     bool HasWaitingOrders = false);

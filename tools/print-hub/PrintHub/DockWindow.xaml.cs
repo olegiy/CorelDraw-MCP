@@ -16,6 +16,8 @@ public partial class DockWindow : Window
     private readonly bool demoMode;
     private bool rendering;
     private bool analysisActive;
+    private bool reviewActive;
+    private bool updatingRows;
 
     internal event Action? DismissRequested;
     internal event Action? PinRequested;
@@ -24,6 +26,7 @@ public partial class DockWindow : Window
     internal event Action<string[]>? FilesDropped;
     internal event Action<string>? RemoveRequested;
     internal event Action<QueueOrder>? AnalysisRequested;
+    internal event Action<QueueOrder, PositionBinding?, PositionAnswer?, VersionAnswer?>? ReviewRequested;
     internal event Action? ExitRequested;
 
     internal DockWindow(DemoOrders demo, DemoPreferences preferences, bool demoMode)
@@ -33,6 +36,16 @@ public partial class DockWindow : Window
         this.demoMode = demoMode;
         InitializeComponent();
         States.ItemsSource = DemoOrders.Labels;
+        QuestionReview.AnswerRequested += (binding, answer) =>
+        {
+            if (SelectedOrder is QueueOrder order)
+                ReviewRequested?.Invoke(order, binding, answer, null);
+        };
+        QuestionReview.VersionRequested += answer =>
+        {
+            if (SelectedOrder is QueueOrder order)
+                ReviewRequested?.Invoke(order, null, null, answer);
+        };
         AllowDrop = !demoMode;
         if (demoMode)
             AddButton.Content = "＋ Добавить демозаказ";
@@ -45,7 +58,7 @@ public partial class DockWindow : Window
         }
     }
 
-    internal bool IsEditing => Draft.IsKeyboardFocusWithin;
+    internal bool IsEditing => Draft.IsKeyboardFocusWithin || QuestionReview.IsKeyboardFocusWithin;
     internal bool SettingsOpen => Settings.Visibility == Visibility.Visible;
     internal bool HasOpenStatePicker => States.IsDropDownOpen;
 
@@ -93,13 +106,13 @@ public partial class DockWindow : Window
     }
 
     private sealed record OrderRow(QueueOrder Order, string Label);
+    private QueueOrder? SelectedOrder => (RealQueue.SelectedItem as OrderRow)?.Order;
 
     internal void ShowOrders(QueueContents contents)
     {
         var selected = (RealQueue.SelectedItem as OrderRow)?.Order.OrderId;
         var rows = contents.Orders.Select(ToRow).ToArray();
-        RealQueue.ItemsSource = rows;
-        RealQueue.SelectedItem = rows.FirstOrDefault(row => row.Order.OrderId == selected) ?? rows.FirstOrDefault();
+        SetRows(rows, rows.FirstOrDefault(row => row.Order.OrderId == selected) ?? rows.FirstOrDefault());
         PendingCount.Text = rows.Length.ToString(CultureInfo.InvariantCulture);
         ModeLabel.Text = contents.UnreadableDrafts.Count == 0 ? "Локальная очередь CDR" :
             $"Не удалось прочитать черновики: {contents.UnreadableDrafts.Count}";
@@ -114,9 +127,19 @@ public partial class DockWindow : Window
     {
         var selected = (RealQueue.SelectedItem as OrderRow)?.Order.OrderId;
         var rows = RealQueue.Items.Cast<OrderRow>().Select(row => row.Order.OrderId == order.OrderId ? ToRow(order) : row).ToArray();
-        RealQueue.ItemsSource = rows;
-        RealQueue.SelectedItem = rows.FirstOrDefault(row => row.Order.OrderId == selected);
+        SetRows(rows, rows.FirstOrDefault(row => row.Order.OrderId == selected));
         RenderOrder();
+    }
+
+    private void SetRows(OrderRow[] rows, OrderRow? selected)
+    {
+        updatingRows = true;
+        try
+        {
+            RealQueue.ItemsSource = rows;
+            RealQueue.SelectedItem = selected;
+        }
+        finally { updatingRows = false; }
     }
 
     internal void SetAnalysisActive(bool active)
@@ -125,7 +148,22 @@ public partial class DockWindow : Window
         RenderOrder();
     }
 
-    private static string AnalysisLabel(QueueOrder order) => order.Analysis?.State switch
+    internal void SetReviewActive(bool active)
+    {
+        reviewActive = active;
+        QuestionReview.IsEnabled = !active;
+        RenderOrder();
+    }
+
+    internal void ShowQuestions(string orderId)
+    {
+        if (SelectedOrder?.OrderId == orderId)
+            Tabs.SelectedItem = ReviewTab;
+    }
+
+    private static string AnalysisLabel(QueueOrder order) => order.Decision is OrderDecision decision
+        ? decision.Questions == 0 ? "Разбор ожидает проверки" : $"Уточнить · {decision.Questions}"
+        : order.Analysis?.State switch
     {
         CdrAnalysisState.Running => "Анализ CDR",
         CdrAnalysisState.Analyzed => "CDR прочитаны",
@@ -147,7 +185,7 @@ public partial class DockWindow : Window
 
     private void RenderOrder()
     {
-        var order = (RealQueue.SelectedItem as OrderRow)?.Order;
+        var order = SelectedOrder;
         Status.Text = preferences.Paused ? "Очередь на паузе" : "Черновики заказов";
         OrderName.Text = order is null ? "Очередь пуста" : SourceName(order.Paths[0]);
         var analysis = order?.Analysis;
@@ -164,17 +202,35 @@ public partial class DockWindow : Window
                 .Concat(order.ResultRefs));
         Progress.Visibility = analysis?.State == CdrAnalysisState.Running ? Visibility.Visible : Visibility.Collapsed;
         Progress.Value = order is not null && analysis is not null ? Presentation.Progress(analysis.Completed, order.Paths.Count) ?? 0 : 0;
-        AnalyzeButton.IsEnabled = !analysisActive && !preferences.Paused && order is not null && OrderAnalysis.CanStart(order);
+        AnalyzeButton.IsEnabled = !analysisActive && !reviewActive && !preferences.Paused && order is not null && OrderAnalysis.CanStart(order);
         AnalyzeButton.Content = analysis?.State == CdrAnalysisState.Failed ? "Анализ новой ревизии" : "Анализировать CDR";
-        RemoveButton.IsEnabled = !analysisActive && order is not null;
+        bool canReview = OrderDecision.CanReview(order);
+        ReviewButton.Visibility = canReview ? Visibility.Visible : Visibility.Collapsed;
+        ReviewButton.Content = order?.Decision is null ? "Разобрать заказ" : "Повторить разбор снимков";
+        ReviewButton.IsEnabled = !analysisActive && !reviewActive && canReview;
+        ReviewTab.Visibility = canReview ? Visibility.Visible : Visibility.Collapsed;
+        ReviewTab.Header = order?.Decision is { Questions: > 0 } decision ? $"Уточнить {decision.Questions}" : "Уточнения";
+        QuestionReview.ShowDecision(order?.Decision);
+        if (!canReview && Tabs.SelectedItem == ReviewTab)
+            Tabs.SelectedItem = WorkTab;
+        RemoveButton.IsEnabled = !analysisActive && !reviewActive && order is not null;
     }
 
-    private void SelectOrder(object sender, SelectionChangedEventArgs args) => RenderOrder();
+    private void SelectOrder(object sender, SelectionChangedEventArgs args)
+    {
+        if (!updatingRows) RenderOrder();
+    }
 
     private void AnalyzeOrder(object sender, RoutedEventArgs args)
     {
         if (RealQueue.SelectedItem is OrderRow row)
             AnalysisRequested?.Invoke(row.Order);
+    }
+
+    private void ReviewOrder(object sender, RoutedEventArgs args)
+    {
+        if (SelectedOrder is QueueOrder order)
+            ReviewRequested?.Invoke(order, null, null, null);
     }
 
     private void RemoveOrder(object sender, RoutedEventArgs args)

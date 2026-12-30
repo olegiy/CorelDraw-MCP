@@ -30,10 +30,12 @@ public partial class App : Application
     private bool dragging;
     private QueueCoordinator queue = null!;
     private OrderAnalyzer analyzer = null!;
+    private OrderQualifier qualifier = null!;
     private FileStream? queueLease;
     private bool demoMode;
     private bool adding;
     private bool analysisActive;
+    private bool reviewActive;
     private bool checkingWaitingOrders;
     private bool hasWaitingOrders;
     private readonly CancellationTokenSource lifetime = new();
@@ -51,6 +53,7 @@ public partial class App : Application
                 queueLease = store.OpenWriterLease();
                 queue = new QueueCoordinator(new Intake(), store);
                 analyzer = new OrderAnalyzer(store);
+                qualifier = new OrderQualifier(store);
                 demo.Select(HubViewState.Idle);
                 demo.Pending.Clear();
             }
@@ -95,7 +98,7 @@ public partial class App : Application
                 return;
             }
 
-            if (!hasWaitingOrders || adding || checkingWaitingOrders)
+            if (!hasWaitingOrders || adding || checkingWaitingOrders || reviewActive)
                 return;
             checkingWaitingOrders = true;
             try { await RefreshOrders(background: true); }
@@ -164,6 +167,7 @@ public partial class App : Application
         panel.FilesDropped += AddSources;
         panel.RemoveRequested += RemoveOrder;
         panel.AnalysisRequested += AnalyzeOrder;
+        panel.ReviewRequested += ReviewOrder;
         panel.ExitRequested += () =>
         {
             if (analysisActive)
@@ -419,7 +423,7 @@ public partial class App : Application
 
     private async void AnalyzeOrder(QueueOrder order)
     {
-        if (demoMode || adding || analysisActive || preferences.Paused)
+        if (demoMode || adding || analysisActive || reviewActive || preferences.Paused)
             return;
         analysisActive = true;
         panel.SetAnalysisActive(true);
@@ -440,9 +444,35 @@ public partial class App : Application
         }
     }
 
+    private async void ReviewOrder(QueueOrder order, PositionBinding? binding, PositionAnswer? answer, VersionAnswer? versionAnswer)
+    {
+        if (demoMode || adding || analysisActive || reviewActive)
+            return;
+        reviewActive = true;
+        panel.SetReviewActive(true);
+        try
+        {
+            var updated = await qualifier.ReviewAsync(order, binding, answer, versionAnswer, lifetime.Token);
+            panel.UpdateOrder(updated);
+            panel.ShowQuestions(updated.OrderId);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (BridgeFailure error) { MessageBox.Show(panel, error.Message, "Print Hub"); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or System.Collections.Generic.KeyNotFoundException)
+        {
+            MessageBox.Show(panel, "Не удалось прочитать или сохранить разбор заказа.", "Print Hub");
+        }
+        finally
+        {
+            reviewActive = false;
+            panel.SetReviewActive(false);
+        }
+    }
+
     private async void RemoveOrder(string orderId)
     {
-        if (adding || analysisActive || MessageBox.Show(panel, "Удалить только черновик? Исходные файлы останутся на месте.",
+        if (adding || analysisActive || reviewActive || MessageBox.Show(panel, "Удалить только черновик? Исходные файлы останутся на месте.",
             "Print Hub", MessageBoxButton.OKCancel) != MessageBoxResult.OK)
             return;
         try

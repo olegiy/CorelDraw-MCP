@@ -1,0 +1,52 @@
+<UserControl x:Class="PrintHub.QuestionEditor"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel>
+        <TextBlock x:Name="Header" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,9" />
+        <StackPanel x:Name="Fields" Visibility="Collapsed">
+            <ComboBox x:Name="Positions" DisplayMemberPath="Label" SelectionChanged="PositionChanged"
+                      AutomationProperties.Name="Позиция заказа" Margin="0,0,0,9" />
+            <TextBlock x:Name="Source" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,8" />
+            <TextBlock x:Name="Current" TextWrapping="Wrap" Margin="0,0,0,8" />
+            <TextBlock x:Name="Questions" TextWrapping="Wrap" Foreground="#754619" Margin="0,0,0,10" />
+            <TextBlock x:Name="QuantityLabel" Text="Тираж" Margin="0,0,0,3" />
+            <TextBox x:Name="Quantity" MaxLength="9" Padding="6,4" Margin="0,0,0,7" AutomationProperties.Name="Уточнение тиража" />
+            <TextBlock Text="Материал" Margin="0,0,0,3" />
+            <TextBox x:Name="Material" MaxLength="120" Padding="6,4" Margin="0,0,0,7" AutomationProperties.Name="Уточнение материала" />
+            <TextBlock Text="Резка" Margin="0,0,0,3" />
+            <ComboBox x:Name="Cut" SelectedIndex="0" Margin="0,0,0,8" AutomationProperties.Name="Уточнение резки">
+                <ComboBoxItem Content="По снимку" />
+                <ComboBoxItem Content="С резкой" />
+                <ComboBoxItem Content="Без резки" />
+            </ComboBox>
+            <TextBlock Text="Основание уточнения" Margin="0,0,0,3" />
+            <TextBox x:Name="Note" MaxLength="500" MinHeight="42" AcceptsReturn="True" TextWrapping="Wrap"
+                     Padding="6,4" AutomationProperties.Name="Основание уточнения" />
+            <TextBlock x:Name="Feedback" TextWrapping="Wrap" Foreground="#754619" Margin="0,6,0,6" />
+            <WrapPanel>
+                <Button x:Name="SaveButton" Content="Сохранить уточнения" Click="Save" Margin="0,0,6,6" />
+                <Button x:Name="ResetButton" Content="Сбросить" Click="Reset" Margin="0,0,0,6" />
+            </WrapPanel>
+            <Expander Header="Метод и проверка 12 правил" Margin="0,7,0,8">
+                <TextBlock x:Name="Rules" TextWrapping="Wrap" />
+            </Expander>
+            <Expander Header="Версии задания и печати" x:Name="VersionSection" Visibility="Collapsed">
+                <StackPanel>
+                    <ComboBox x:Name="VersionChoices" DisplayMemberPath="Label" SelectionChanged="VersionChanged"
+                              Margin="0,6,0,6" AutomationProperties.Name="Пара версий" />
+                    <TextBlock x:Name="Versions" TextWrapping="Wrap" />
+                    <StackPanel x:Name="VersionFields" Visibility="Collapsed">
+                        <TextBlock Text="Какие макеты и тиражи сверены?" TextWrapping="Wrap" Margin="0,8,0,4" />
+                        <TextBox x:Name="VersionNote" MaxLength="500" MinHeight="42" AcceptsReturn="True" TextWrapping="Wrap"
+                                 Padding="6,4" AutomationProperties.Name="Основание связи версий" />
+                        <TextBlock x:Name="VersionFeedback" TextWrapping="Wrap" Foreground="#754619" Margin="0,5,0,5" />
+                        <WrapPanel>
+                            <Button x:Name="ConfirmVersionButton" Content="Сохранить сверку состава" Click="ConfirmVersion" Margin="0,0,6,6" />
+                            <Button x:Name="ResetVersionButton" Content="Сбросить связь" Click="ResetVersion" Margin="0,0,0,6" />
+                        </WrapPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

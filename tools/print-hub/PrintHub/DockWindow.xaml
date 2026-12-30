@@ -1,6 +1,7 @@
 <Window x:Class="PrintHub.DockWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:hub="clr-namespace:PrintHub"
         Title="Print Hub · Заказы" Width="380" Height="668"
         WindowStyle="None" ResizeMode="NoResize" Background="Transparent"
         AllowsTransparency="True" ShowInTaskbar="False" ShowActivated="False"
@@ -130,6 +131,8 @@
                                      SelectionChanged="SelectOrder" AutomationProperties.Name="Очередь черновиков" />
                             <Button x:Name="AnalyzeButton" Visibility="Collapsed" Content="Анализировать CDR"
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Click="AnalyzeOrder" />
+                            <Button x:Name="ReviewButton" Visibility="Collapsed" Content="Разобрать заказ"
+                                    Margin="0,8,0,0" HorizontalAlignment="Left" Click="ReviewOrder" />
                             <Button x:Name="RemoveButton" Visibility="Collapsed" Content="Удалить черновик"
                                     Margin="0,8,0,0" HorizontalAlignment="Left" Click="RemoveOrder" />
                         </StackPanel>
@@ -146,6 +149,11 @@
                             <TextBox x:Name="Draft" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="76" Padding="8"
                                      TextChanged="SaveDraft" AutomationProperties.Name="Черновик ответа" />
                         </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+                <TabItem Header="Уточнения" x:Name="ReviewTab" Visibility="Collapsed">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <hub:QuestionEditor x:Name="QuestionReview" />
                     </ScrollViewer>
                 </TabItem>
                 <TabItem Header="История" x:Name="HistoryTab">

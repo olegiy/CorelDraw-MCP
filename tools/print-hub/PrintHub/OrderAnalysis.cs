@@ -52,7 +52,7 @@ internal sealed class OrderAnalyzer(OrderStore store)
         Directory.CreateDirectory(directory);
         current = current with {
             Revision = current.Analysis is null ? current.Revision : checked(current.Revision + 1),
-            Analysis = new(id, CdrAnalysisState.Running, 0), ResultRefs = [],
+            Analysis = new(id, CdrAnalysisState.Running, 0), ResultRefs = [], Decision = null,
         };
         var running = current.Analysis!;
         await store.SaveAsync(current);

@@ -25,28 +25,10 @@ internal sealed class BridgeClient
     internal static async Task<BridgeResult> RunAsync(QueueOrder order, string requestId, string directory,
         Func<BridgeProgress, Task> progress)
     {
-        var root = FindProject();
-        var node = FindNode(root.FullName);
-        if (!File.Exists(Path.Combine(root.FullName, "dist", "index.js")))
+        var start = CreateStartInfo("main.mjs", directory);
+        if (!File.Exists(Path.Combine(start.WorkingDirectory, "dist", "index.js")))
             throw new BridgeFailure("BRIDGE_CONNECT", "Соберите локальный CorelDRAW MCP командой npm run build.");
-
-        var start = new ProcessStartInfo(node)
-        {
-            WorkingDirectory = root.FullName,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        start.ArgumentList.Add(Path.Combine(root.FullName, "tools", "print-hub", "bridge", "main.mjs"));
-        start.ArgumentList.Add(directory);
-        start.Environment.Remove("NODE_OPTIONS");
-        start.Environment.Remove("NODE_PATH");
-        if (!File.Exists(Path.Combine(root.FullName, "node_modules", "@modelcontextprotocol", "client", "package.json")))
+        if (!File.Exists(Path.Combine(start.WorkingDirectory, "node_modules", "@modelcontextprotocol", "client", "package.json")))
             throw new BridgeFailure("BRIDGE_CONNECT", "Локальная зависимость MCP-клиента отсутствует. Подготовьте зависимости проекта.");
 
         using var process = new Process { StartInfo = start };
@@ -117,6 +99,29 @@ internal sealed class BridgeClient
         await diagnostics.ConfigureAwait(false);
         Require(process.ExitCode == 0 && (result is not null || error is not null));
         return error is null ? result! : throw new BridgeFailure(error.Code, error.Message);
+    }
+
+    internal static ProcessStartInfo CreateStartInfo(string script, params string[] arguments)
+    {
+        var root = FindProject();
+        var start = new ProcessStartInfo(FindNode(root.FullName))
+        {
+            WorkingDirectory = root.FullName,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        start.ArgumentList.Add(Path.Combine(root.FullName,"tools","print-hub","bridge",script));
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+        start.Environment.Remove("NODE_OPTIONS");
+        start.Environment.Remove("NODE_PATH");
+        return start;
     }
 
     private static async Task CopyDiagnosticsAsync(StreamReader reader, string path)

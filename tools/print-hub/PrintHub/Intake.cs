@@ -194,7 +194,7 @@ public sealed class Intake(TimeSpan? stabilityWindow = null)
     private static bool IsDevice(string path) => path.StartsWith("\\\\?\\", StringComparison.Ordinal) ||
         path.StartsWith("\\\\.\\", StringComparison.Ordinal) || path.IndexOf(':', Math.Min(path.Length, 2)) >= 0;
 
-    private static bool HasReparsePoint(string path)
+    internal static bool HasReparsePoint(string path)
     {
         var parents = new Stack<string>();
         for (string? current = path; current is not null; current = Path.GetDirectoryName(current))
