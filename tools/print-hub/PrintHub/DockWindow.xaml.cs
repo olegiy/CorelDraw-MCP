@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -18,7 +19,9 @@ public partial class DockWindow : Window
     private bool analysisActive;
     private CdrAnalysisEngine activeEngine;
     private bool reviewActive;
+    private bool priorityActive;
     private bool updatingRows;
+    private IReadOnlyList<QueueOrder> orders = [];
     private TabItem? tabBeforeSettings;
 
     internal event Action? DismissRequested;
@@ -27,6 +30,7 @@ public partial class DockWindow : Window
     internal event Action? AddRequested;
     internal event Action<string[]>? FilesDropped;
     internal event Action<string>? RemoveRequested;
+    internal event Action<string, bool>? PriorityRequested;
     internal event Action? ClearRequested;
     internal event Action<QueueOrder>? AnalysisRequested;
     internal event Action<QueueOrder>? VgCoreAnalysisRequested;
@@ -58,7 +62,7 @@ public partial class DockWindow : Window
             ModeLabel.Text = "Локальная очередь CDR";
             DemoPicker.Visibility = DemoTotal.Visibility = AutoRun.Visibility = Queue.Visibility =
                 QuestionsTab.Visibility = HistoryTab.Visibility = Visibility.Collapsed;
-            RealQueue.Visibility = RemoveButton.Visibility = AnalyzeButton.Visibility =
+            QueueControls.Visibility = RealQueue.Visibility = RemoveButton.Visibility = AnalyzeButton.Visibility =
                 AnalyzeVgCoreButton.Visibility = ClearButton.Visibility = Visibility.Visible;
         }
         WidgetTransparency.Value = preferences.WidgetTransparency;
@@ -67,7 +71,7 @@ public partial class DockWindow : Window
 
     internal bool IsEditing => Draft.IsKeyboardFocusWithin || QuestionReview.IsKeyboardFocusWithin;
     internal bool SettingsOpen => Tabs.SelectedItem == SettingsTab;
-    internal bool HasOpenStatePicker => States.IsDropDownOpen;
+    internal bool HasOpenStatePicker => States.IsDropDownOpen || OrderFilter.IsDropDownOpen;
 
     internal void Render(bool pinned)
     {
@@ -119,41 +123,46 @@ public partial class DockWindow : Window
 
     private sealed record OrderRow(QueueOrder Order, string Label);
     private QueueOrder? SelectedOrder => (RealQueue.SelectedItem as OrderRow)?.Order;
+    private QueueFilter ActiveFilter => OrderFilter.SelectedValue is QueueFilter filter ? filter : QueueFilter.All;
 
     internal string[] OrderIds => RealQueue.Items.Cast<OrderRow>().Select(row => row.Order.OrderId).ToArray();
 
     internal void ShowOrders(QueueContents contents, string? preferredId = null)
     {
-        var selected = preferredId ?? SelectedOrder?.OrderId;
-        var rows = contents.Orders.Select(ToRow).ToArray();
-        SetRows(rows, rows.FirstOrDefault(row => row.Order.OrderId == selected) ?? rows.FirstOrDefault());
-        PendingCount.Text = rows.Length.ToString(CultureInfo.InvariantCulture);
+        orders = contents.Orders;
         ModeLabel.Text = contents.UnreadableDrafts.Count == 0 ? "Локальная очередь CDR" :
             $"Не удалось прочитать черновики: {contents.UnreadableDrafts.Count}";
         ModeLabel.ToolTip = contents.UnreadableDrafts.Count == 0 ? null : string.Join("\n", contents.UnreadableDrafts);
-        RenderOrder();
+        RenderQueue(preferredId, reveal: preferredId is not null);
     }
 
     private static OrderRow ToRow(QueueOrder order) =>
-        new(order, $"{SourceName(order.Paths[0])} · {order.Paths.Count} · {AnalysisLabel(order)}");
+        new(order, $"{(order.IsPriority ? "Срочно · " : "")}{SourceName(order.Paths[0])} · {order.Paths.Count} · {AnalysisLabel(order)}");
 
     internal void UpdateOrder(QueueOrder order)
     {
-        var selected = (RealQueue.SelectedItem as OrderRow)?.Order.OrderId;
-        var rows = RealQueue.Items.Cast<OrderRow>().Select(row => row.Order.OrderId == order.OrderId ? ToRow(order) : row).ToArray();
-        SetRows(rows, rows.FirstOrDefault(row => row.Order.OrderId == selected));
-        RenderOrder();
+        orders = orders.Select(current => current.OrderId == order.OrderId ? order : current).ToArray();
+        RenderQueue();
     }
 
-    private void SetRows(OrderRow[] rows, OrderRow? selected)
+    private void RenderQueue(string? preferredId = null, bool reveal = false)
     {
+        string? selected = preferredId ?? SelectedOrder?.OrderId;
         updatingRows = true;
         try
         {
+            if (reveal && orders.FirstOrDefault(order => order.OrderId == selected) is { } target &&
+                !Presentation.MatchesQueueFilter(target, ActiveFilter))
+                OrderFilter.SelectedValue = QueueFilter.All;
+            var rows = orders.Where(order => Presentation.MatchesQueueFilter(order, ActiveFilter)).Select(ToRow).ToArray();
             RealQueue.ItemsSource = rows;
-            RealQueue.SelectedItem = selected;
+            RealQueue.SelectedItem = rows.FirstOrDefault(row => row.Order.OrderId == selected) ?? rows.FirstOrDefault();
+            PendingCount.Text = ActiveFilter == QueueFilter.All
+                ? rows.Length.ToString(CultureInfo.CurrentCulture)
+                : $"{rows.Length} из {orders.Count}";
         }
         finally { updatingRows = false; }
+        RenderOrder();
     }
 
     internal void SetAnalysisActive(bool active, CdrAnalysisEngine engine = CdrAnalysisEngine.TraceDraw)
@@ -170,6 +179,12 @@ public partial class DockWindow : Window
         RenderOrder();
     }
 
+    internal void SetPriorityActive(bool active)
+    {
+        priorityActive = active;
+        UpdatePriorityButton();
+    }
+
     internal void ShowQuestions(string orderId)
     {
         if (SelectedOrder?.OrderId == orderId)
@@ -178,8 +193,7 @@ public partial class DockWindow : Window
 
     internal void ShowWork() => Tabs.SelectedItem = WorkTab;
 
-    internal void SelectQueueOrder(string orderId) =>
-        RealQueue.SelectedItem = RealQueue.Items.Cast<OrderRow>().FirstOrDefault(row => row.Order.OrderId == orderId);
+    internal void SelectQueueOrder(string orderId) => RenderQueue(orderId, reveal: true);
 
     internal void ShowNotice(string? message)
     {
@@ -187,7 +201,8 @@ public partial class DockWindow : Window
         Notice.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private static string AnalysisLabel(QueueOrder order) => order.Decision is OrderDecision decision
+    private static string AnalysisLabel(QueueOrder order) => order.Status is DraftStatus.Unavailable or DraftStatus.Unsupported
+        ? StatusLabel(order.Status) : order.Decision is OrderDecision decision
         ? decision.Questions == 0 ? "Разбор ожидает проверки" : $"Уточнить · {decision.Questions}"
         : order.Analysis?.State switch
     {
@@ -215,9 +230,10 @@ public partial class DockWindow : Window
         var order = SelectedOrder;
         Status.Text = analysisActive && activeEngine == CdrAnalysisEngine.VgCore ? "Идёт анализ через VGCore" :
             preferences.Paused ? "Очередь на паузе" : "Черновики заказов";
-        OrderName.Text = order is null ? "Очередь пуста" : SourceName(order.Paths[0]);
+        OrderName.Text = order is null ? orders.Count == 0 ? "Очередь пуста" : "Нет заказов по фильтру" : SourceName(order.Paths[0]);
         var analysis = order?.Analysis;
-        Summary.Text = order is null ? "Добавьте CDR или папку." : analysis?.State == CdrAnalysisState.Running
+        Summary.Text = order is null ? orders.Count == 0 ? "Добавьте CDR или папку." : "Выберите другой фильтр." :
+            analysis?.State == CdrAnalysisState.Running
             ? $"Прочитано {analysis.Completed} из {order.Paths.Count} файлов" : AnalysisLabel(order);
         if (analysis is { State: CdrAnalysisState.Running, Engine: CdrAnalysisEngine.VgCore, Message: { } vgcore })
             Summary.Text += $"\n{vgcore}";
@@ -265,6 +281,14 @@ public partial class DockWindow : Window
             Tabs.SelectedItem = WorkTab;
         RemoveButton.IsEnabled = !analysisActive && !reviewActive && order is not null;
         ClearButton.IsEnabled = !analysisActive && !reviewActive && RealQueue.HasItems;
+        UpdatePriorityButton();
+    }
+
+    private void UpdatePriorityButton()
+    {
+        var order = SelectedOrder;
+        PriorityButton.Content = order?.IsPriority == true ? "Снять приоритет" : "Сделать срочным";
+        PriorityButton.IsEnabled = order is not null && !analysisActive && !reviewActive && !priorityActive;
     }
 
     private static string Area(double squareMetres) => Presentation.Measurement(squareMetres) + " м²";
@@ -274,6 +298,18 @@ public partial class DockWindow : Window
         if (updatingRows) return;
         ShowNotice(null);
         RenderOrder();
+    }
+
+    private void ChangeQueueFilter(object sender, SelectionChangedEventArgs args)
+    {
+        if (!IsLoaded || updatingRows) return;
+        ShowNotice(null);
+        RenderQueue();
+    }
+
+    private void ChangePriority(object sender, RoutedEventArgs args)
+    {
+        if (SelectedOrder is { } order) PriorityRequested?.Invoke(order.OrderId, !order.IsPriority);
     }
 
     private void AnalyzeOrder(object sender, RoutedEventArgs args)

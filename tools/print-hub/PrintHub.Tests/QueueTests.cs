@@ -265,6 +265,70 @@ public sealed class QueueTests
             Assert.Equal("Контрольные данные", File.ReadAllText(path));
     }
 
+    [Fact]
+    public async Task PriorityPersistsAndKeepsArrivalOrderWithinEachGroup()
+    {
+        using var temp = new TempFolder();
+        var source = Path.Combine(temp.Path, "test.cdr");
+        File.WriteAllText(source, "Контрольные данные");
+        var start = DateTimeOffset.UtcNow;
+        var store = new OrderStore(temp.Path);
+        File.WriteAllText(Path.Combine(temp.Path, "old.json"), System.Text.Json.JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1, orderId = "old", revision = 1, paths = new[] { source }, status = 0,
+            questions = Array.Empty<string>(), resultRefs = Array.Empty<string>(), addedAt = start,
+        }));
+        await store.SaveAsync(NewOrder("second", 2) with { Paths = [source], AddedAt = start.AddSeconds(1) });
+        await store.SaveAsync(NewOrder("third", 3) with { Paths = [source], AddedAt = start.AddSeconds(2) });
+
+        var queue = new QueueCoordinator(new Intake(TimeSpan.Zero), store);
+        await queue.SetPriorityAsync("third", true);
+        await queue.SetPriorityAsync("second", true);
+        var reopened = new QueueCoordinator(new Intake(TimeSpan.Zero), new OrderStore(temp.Path));
+        var orders = await reopened.ListAsync();
+        Assert.Equal(["second", "third", "old"], orders.Select(order => order.OrderId));
+        Assert.Equal(2, orders[0].Revision);
+        Assert.True(orders[0].IsPriority);
+        Assert.False(orders[2].IsPriority);
+
+        await reopened.SetPriorityAsync("second", false);
+        Assert.Equal(["third", "old", "second"], (await store.ListAsync()).Select(order => order.OrderId));
+        await queue.SetPriorityAsync("missing", true);
+        Assert.Null(await store.LoadAsync("missing"));
+    }
+
+    [Fact]
+    public void QueueFiltersUseCurrentDecisionAndPreferSourceOrAnalysisErrors()
+    {
+        var draft = NewOrder("order", 1);
+        var analyzed = draft with
+        {
+            Analysis = new("request", CdrAnalysisState.Analyzed, 1, Files: [new("cdr-1.json", 1, 1, 0, "sha")]),
+            ResultRefs = ["cdr-1.json"],
+        };
+        var decision = new OrderDecision(draft.OrderId, 1, "review", 1, [], [], []);
+        var questions = analyzed with { Decision = decision };
+        var ready = analyzed with { Decision = decision with { Questions = 0 } };
+        Assert.True(Presentation.MatchesQueueFilter(draft, QueueFilter.All));
+        Assert.False(Presentation.MatchesQueueFilter(analyzed, QueueFilter.ReadyForPricing));
+        Assert.True(Presentation.MatchesQueueFilter(questions, QueueFilter.NeedsClarification));
+        Assert.False(Presentation.MatchesQueueFilter(questions with { Revision = 2 }, QueueFilter.NeedsClarification));
+        Assert.True(Presentation.MatchesQueueFilter(ready, QueueFilter.ReadyForPricing));
+        Assert.False(Presentation.MatchesQueueFilter(ready, QueueFilter.NeedsClarification));
+        foreach (var error in new[]
+        {
+            ready with { Status = DraftStatus.Unavailable },
+            draft with { Status = DraftStatus.Unsupported },
+            ready with { Analysis = new("request", CdrAnalysisState.Failed, 0) },
+            ready with { Analysis = new("request", CdrAnalysisState.Blocked, 0) },
+        })
+        {
+            Assert.True(Presentation.MatchesQueueFilter(error, QueueFilter.Errors));
+            Assert.False(Presentation.MatchesQueueFilter(error, QueueFilter.ReadyForPricing));
+        }
+        Assert.False(Presentation.MatchesQueueFilter(draft with { Status = DraftStatus.Waiting }, QueueFilter.Errors));
+    }
+
     private static QueueOrder NewOrder(string id, int revision) => new(
         1, id, revision, ["C:\\orders\\job.cdr"], DraftStatus.Ready, null, [], []);
 

@@ -120,6 +120,18 @@
                                            Foreground="{StaticResource Muted}" />
                                 <TextBlock Text="Очередь" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </DockPanel>
+                            <DockPanel x:Name="QueueControls" Margin="0,0,0,7" Visibility="Collapsed">
+                                <Button DockPanel.Dock="Right" x:Name="PriorityButton" Content="Сделать срочным" Click="ChangePriority"
+                                        IsEnabled="False" Margin="6,0,0,0" Padding="7,4" />
+                                <ComboBox x:Name="OrderFilter" SelectedValuePath="Tag" SelectedIndex="0"
+                                          SelectionChanged="ChangeQueueFilter" Padding="6,3"
+                                          AutomationProperties.Name="Фильтр заказов">
+                                    <ComboBoxItem Tag="{x:Static hub:QueueFilter.All}">Все заказы</ComboBoxItem>
+                                    <ComboBoxItem Tag="{x:Static hub:QueueFilter.NeedsClarification}">Нужно уточнить</ComboBoxItem>
+                                    <ComboBoxItem Tag="{x:Static hub:QueueFilter.ReadyForPricing}">Готовы к расчёту</ComboBoxItem>
+                                    <ComboBoxItem Tag="{x:Static hub:QueueFilter.Errors}">С ошибками</ComboBoxItem>
+                                </ComboBox>
+                            </DockPanel>
                             <ItemsControl x:Name="Queue">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>

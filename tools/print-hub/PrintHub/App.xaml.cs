@@ -169,6 +169,7 @@ public partial class App : Application
         panel.AddRequested += AddFromDialog;
         panel.FilesDropped += AddSources;
         panel.RemoveRequested += RemoveOrder;
+        panel.PriorityRequested += SetOrderPriority;
         panel.ClearRequested += ClearOrders;
         panel.AnalysisRequested += AnalyzeOrder;
         panel.VgCoreAnalysisRequested += AnalyzeVgCoreOrder;
@@ -590,6 +591,28 @@ public partial class App : Application
         }
     }
 
+    private async void SetOrderPriority(string orderId, bool priority)
+    {
+        if (demoMode || adding || analysisActive || reviewActive) return;
+        adding = true;
+        panel.SetPriorityActive(true);
+        try
+        {
+            await queue.SetPriorityAsync(orderId, priority, lifetime.Token);
+            await RefreshOrders();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            MessageBox.Show(panel, "Не удалось сохранить приоритет заказа.", "Print Hub");
+        }
+        finally
+        {
+            adding = false;
+            panel.SetPriorityActive(false);
+        }
+    }
+
     private async void ClearOrders()
     {
         if (demoMode || adding || analysisActive || reviewActive) return;
@@ -600,7 +623,7 @@ public partial class App : Application
         try
         {
             var confirmation = new ChoiceWindow(panel, "Очистить очередь",
-                $"Удалить черновики из очереди? Записей в очереди {orders.Length}. Исходники, снимки CDR и отчёты сохранятся.",
+                $"Удалить показанные черновики из очереди? Показано записей {orders.Length}. Исходники, снимки CDR и отчёты сохранятся.",
                 "Очистить всё");
             if (confirmation.ShowDialog() != true) return;
             confirmed = true;

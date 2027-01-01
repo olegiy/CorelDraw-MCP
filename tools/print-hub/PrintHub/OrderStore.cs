@@ -18,7 +18,8 @@ public sealed record QueueOrder(
     IReadOnlyList<string> Questions,
     IReadOnlyList<string> ResultRefs,
     DateTimeOffset AddedAt = default,
-    IReadOnlyList<FolderSnapshot>? Folders = null, OrderAnalysis? Analysis = null, OrderDecision? Decision = null);
+    IReadOnlyList<FolderSnapshot>? Folders = null, OrderAnalysis? Analysis = null, OrderDecision? Decision = null,
+    bool IsPriority = false);
 
 public sealed record QueueContents(IReadOnlyList<QueueOrder> Orders, IReadOnlyList<string> UnreadableDrafts,
     bool HasWaitingOrders = false);
@@ -101,7 +102,8 @@ public sealed class OrderStore(string? root = null)
                 unreadable.Add(Path.GetFileName(path));
             }
         }
-        return new(result.OrderBy(x => x.AddedAt).ThenBy(x => x.OrderId, StringComparer.Ordinal).ToArray(),
+        return new(result.OrderByDescending(x => x.IsPriority).ThenBy(x => x.AddedAt)
+            .ThenBy(x => x.OrderId, StringComparer.Ordinal).ToArray(),
             unreadable.Order(StringComparer.OrdinalIgnoreCase).ToArray());
     }
 

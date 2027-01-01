@@ -108,6 +108,18 @@ public sealed class QueueCoordinator(Intake intake, OrderStore store)
             : (order, false);
     }
 
+    public async Task SetPriorityAsync(string orderId, bool priority, CancellationToken token = default)
+    {
+        await queueAccess.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var order = await store.LoadAsync(orderId, token).ConfigureAwait(false);
+            if (order is not null && order.IsPriority != priority)
+                await store.SaveAsync(order with { IsPriority = priority }, token).ConfigureAwait(false);
+        }
+        finally { queueAccess.Release(); }
+    }
+
     public Task DeleteAsync(string orderId, CancellationToken token = default) => DeleteAsync([orderId], token);
 
     public async Task DeleteAsync(IReadOnlyList<string> orderIds, CancellationToken token = default)
