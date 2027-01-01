@@ -232,6 +232,47 @@ test('при отсутствии указаний применяется оди
   assert.equal(result.questions,0);
 });
 
+test('TraceDraw и VGCore измеряют одно изделие по внешней залитой кривой', async () => {
+  for (const [prefix,type,fill] of [['td','path','solid'], ['vg','curve','present']]) {
+    const file = snapshot([
+      shape(1,box(12,13,39,47),{type:'bitmap'}),
+      shape(2,box(50,15,80,40),{type:'curve'}),
+      shape(3,box(-0.02,0,95,60),{type,closed:true,fill:{fill}}),
+      shape(4,box(150,0,170,20),{visible:false}),
+    ], {backend:prefix === 'vg' ? 'vgcore' : undefined});
+    for (const item of file.items) item.ref = item.ref.replace('td',prefix);
+    const [p] = (await qualify(order([file]))).positions;
+    assert.equal(p.method,'single');
+    assert.deepEqual([p.widthMm,p.heightMm],[95.02,60]);
+    assert.equal(p.quantity,1);
+    assert.match(p.quantitySource,/по умолчанию/i);
+    assert.match(p.reason,/внешней замкнутой залитой кривой/u);
+    assert.deepEqual(p.issues.map(x=>x.kind),['material']);
+  }
+});
+
+test('спорный внешний габарит остаётся вопросом, явный тираж имеет приоритет', async () => {
+  const outer = shape(1,box(0,0,100,60),{type:'curve',closed:true,fill:{fill:'present'}});
+  const inner = shape(2,box(15,10,70,50));
+  const unresolved = [
+    [outer,inner,shape(3,box(96,10,108,30))],
+    [outer,inner,{...outer,ref:'td:3'}],
+    [{...outer,closed:false},inner],
+    [{...outer,fill:{fill:'none'}},inner],
+    [{...outer,stroke:{color:{model:'spot',name:'CutContour'}}},inner],
+  ];
+  for (const items of unresolved) {
+    const [p] = (await qualify(order([snapshot(items)]))).positions;
+    assert.equal(p.method,null);
+    assert(p.issues.some(x=>x.kind==='geometry'));
+  }
+  const [explicit] = (await qualify(order([snapshot([outer,inner,note(3,'25 шт')])]))).positions;
+  assert.equal(explicit.quantity,25);
+  const [conflict] = (await qualify(order([snapshot([outer,inner,note(3,'25 шт'),note(4,'30 шт')])]))).positions;
+  assert.equal(conflict.quantity,null);
+  assert(conflict.issues.some(x=>x.kind==='quantity'));
+});
+
 test('разные тиражи, неясный тираж блока и возможный контур остаются вопросами', async () => {
   const contradictory = snapshot([shape(1,box(3,5,50,45)),note(2,'5 шт'),note(3,'10 шт'),
     shape(4,box(3,5,50,45),{parent:'td:1',type:'path',closed:true,fill:{fill:'none'},stroke:{width:0.1}})]);

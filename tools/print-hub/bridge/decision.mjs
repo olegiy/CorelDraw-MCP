@@ -145,6 +145,19 @@ function regions(page, roots, notes, marks) {
   }
   if (roots.length === 1 && box) return [{ roots, marks: [], method: 'single', size: dimensions(box),
     reason: roots[0].type === 'clipframe' ? 'Габариты внешней рамки PowerClip.' : 'Единственный печатный макет на странице.' }];
+  if (box && !marks.length) {
+    const toleranceMm = 0.1;
+    const enclosing = roots.filter(item => {
+      if (!['curve','path'].includes(item.type) || !item.closed || !item.fill?.fill ||
+        item.fill.fill === 'none' || mayBeCutContour(item)) return false;
+      const {x0,y0,x1,y1} = item.bounds_mm;
+      return x0 <= box.x0 + toleranceMm && y0 <= box.y0 + toleranceMm &&
+        x1 >= box.x1 - toleranceMm && y1 >= box.y1 - toleranceMm;
+    });
+    if (enclosing.length === 1) return [{ roots, marks: [], method: 'single',
+      size: dimensions(enclosing[0].bounds_mm),
+      reason: 'Габарит единственной внешней замкнутой залитой кривой охватывает все печатные элементы макета.' }];
+  }
   const touches = (a,b) => Math.min(a.x1,b.x1) - Math.max(a.x0,b.x0) >= -0.1 &&
     Math.min(a.y1,b.y1) - Math.max(a.y0,b.y0) >= -0.1;
   if (box && roots.length >= 2 && roots.length <= 1000 && !grid && !marks.length &&
@@ -502,6 +515,6 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
     await collectSuggestions(positions,provider);
   }
   const questions = positions.reduce((sum,p) => sum + p.issues.length,0);
-  return { orderId,revision,rulesVersion:'1.1',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,modelStatus,
+  return { orderId,revision,rulesVersion:'1.2',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,modelStatus,
     versionAnswers:checkedVersions.data };
 }
