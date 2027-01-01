@@ -1,8 +1,6 @@
 """Thin API. No endpoint can start a model/MCP task except durable runtime commands."""
 
 import asyncio
-import base64
-import io
 import os
 import re
 from contextlib import asynccontextmanager
@@ -12,7 +10,6 @@ from urllib.parse import quote
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from PIL import Image
 from sse_starlette import EventSourceResponse
 
 from .access import COOKIE_NAME, MAX_BODY_BYTES, SECURITY_HEADERS
@@ -43,13 +40,13 @@ from .contracts import (
     RunPage,
     RunSnapshot,
     SessionResponse,
-    ToolDefinition,
     Workspace,
     new_id,
 )
 from .events import run_stream
 from .policy import PathGuard
 from .provider import Provider
+from .provider_probe import probe
 
 
 def error_response(error, trace_id):
@@ -192,19 +189,7 @@ def create_app(*, runtime=None, store=None, assets=None, access=None, lifespan=N
         frozen = await runtime.settings.freeze(profile_id)
         provider = Provider(frozen.profile, frozen.secret)
         try:
-            tool = ToolDefinition(name="corel_agent_probe", description="Проверка native tools без CorelDRAW.",
-                input_schema={"type": "object", "properties": {"ok": {"type": "boolean", "const": True},
-                    "pixel_color": {"type": "string", "enum": ["red", "green", "blue"]}},
-                              "required": ["ok", "pixel_color"], "additionalProperties": False})
-            png = io.BytesIO()
-            Image.new("RGB", (1, 1), "red").save(png, format="PNG")
-            completion = await provider.complete([{"role": "user", "content": [
-                {"type": "text", "text": "Определи цвет пикселя на PNG и вызови corel_agent_probe с ok=true и pixel_color. Это тест API без пользовательских документов."},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png.getvalue()).decode("ascii")}},
-            ]}], [tool])
-            if (len(completion.tool_calls) != 1 or completion.tool_calls[0].name != tool.name
-                    or completion.tool_calls[0].arguments != {"ok": True, "pixel_color": "red"}):
-                raise AgentError("MODEL_CAPABILITIES_REQUIRED", "Модель должна обработать PNG и вернуть корректный native tool call; повтор не выполнялся.", 502)
+            await probe(provider)
             return ProfileTestResult()
         finally:
             await provider.aclose()

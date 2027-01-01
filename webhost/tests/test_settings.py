@@ -83,6 +83,26 @@ async def test_remote_profile_freezes_without_context_consent(tmp_path):
     assert (await settings.freeze(saved.id)).profile.base_url == "https://example.test/v1"
 
 
+async def test_key_is_scoped_to_api_address(tmp_path):
+    vault = FakeVault()
+    settings = implementation("settings").Settings(tmp_path, vault=vault)
+    first = profile(base_url="https://first.example/v1", local=False)
+    first = await settings.save(first, SecretStr("first-fixture-key"))
+    same = await settings.save(first.model_copy(update={"model": "another-model"}))
+    assert same.credential_revision == first.credential_revision
+    second = first.model_copy(update={"base_url": "https://second.example/v1"})
+    anonymous = await settings.save(second)
+    assert anonymous.credential_revision != first.credential_revision
+    assert (await settings.freeze(anonymous.id)).secret.get_secret_value() == ""
+    assert vault.values[first.credential_revision] == "first-fixture-key"
+    changed = await settings.save(second, SecretStr("second-fixture-key"))
+    assert changed.credential_revision != first.credential_revision
+    assert (await settings.freeze(changed.id)).secret.get_secret_value() == "second-fixture-key"
+    local = await settings.save(changed.model_copy(update={
+        "base_url": "http://127.0.0.1:1234/v1", "local": True}))
+    assert (await settings.freeze(local.id)).secret.get_secret_value() == ""
+
+
 async def test_schema_one_profile_migrates_legacy_flags_without_changing_vault(tmp_path):
     vault = FakeVault()
     profile_id = new_id()

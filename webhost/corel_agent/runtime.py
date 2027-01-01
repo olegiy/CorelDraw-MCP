@@ -393,7 +393,7 @@ class Runtime:
                     "output_directory": (await self._context(run_id)).output_directory})},
                 {"role": "user", "content": command.message}]
             seen_ids = set()
-            previous = await self.store.previous_dialog(command.conversation_id, run_id)
+            previous = await self.store.previous_dialog(command.conversation_id, run_id, frozen.profile.base_url)
             history[-1:-1] = self.policy.privacy.for_model(previous)
             for turn in range(10):
                 snapshot = await self.store.get_snapshot(run_id)

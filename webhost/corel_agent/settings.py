@@ -103,19 +103,17 @@ class Settings:
                     raise AgentError("PROFILE_LIMIT", "MVP поддерживает один профиль; измените существующий.")
                 if profile.local and not local_endpoint(profile.base_url):
                     raise AgentError("LOCAL_PROVIDER_INVALID", "Локальным может быть только loopback API.", 422)
-                revision = old.credential_revision if old else new_id()
+                same_address = old is not None and old.base_url == profile.base_url
                 try:
                     vault = self._credentials()
-                    if secret is not None:
-                        value = secret.get_secret_value()
+                    if secret is not None or not same_address:
+                        value = secret.get_secret_value() if secret is not None else ""
                         if len(value) > 4096 or any(ord(char) < 32 or ord(char) > 126 for char in value):
                             raise AgentError("CREDENTIAL_INVALID", "Нужен корректный API credential без управляющих символов.", 422)
                         revision = new_id()
                         vault.set(revision, value)
-                    elif not old:
-                        # Empty credentials for a local API still have an explicit vault entry.
-                        vault.set(revision, "")
                     else:
+                        revision = old.credential_revision
                         if vault.get(revision) is None:
                             raise AgentError("CREDENTIAL_MISSING", "Credential профиля отсутствует в Windows Credential Manager.", 503)
                 except AgentError:

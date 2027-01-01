@@ -343,10 +343,16 @@ class Store:
             "SELECT id,run_id,role,text,at FROM messages WHERE conversation_id=? ORDER BY rowid LIMIT ? OFFSET ?",
             (conversation_id, limit, offset)).fetchall()])
 
-    async def previous_dialog(self, conversation_id, current_run):
+    async def previous_dialog(self, conversation_id, current_run, base_url):
         def query(db):
-            rows = db.execute("SELECT role,text FROM messages WHERE conversation_id=? AND run_id<>? AND role IN ('user','assistant') ORDER BY rowid DESC LIMIT 100",
-                              (conversation_id, current_run)).fetchall()
+            rows = db.execute("""
+                SELECT m.role, m.text
+                FROM messages m JOIN runs r ON r.id = m.run_id
+                WHERE m.conversation_id = ? AND m.run_id <> ?
+                  AND m.role IN ('user', 'assistant')
+                  AND json_extract(r.snapshot, '$.profile.base_url') = ?
+                ORDER BY m.rowid DESC LIMIT 100
+            """, (conversation_id, current_run, base_url)).fetchall()
             dialog, size = [], 0
             for row in rows:
                 size += len(row['text'].encode('utf-8'))

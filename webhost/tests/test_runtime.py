@@ -1,13 +1,17 @@
 import asyncio
+import json
 from copy import deepcopy
 
+import httpx
 import pytest
 from conftest import command, drawing_arguments, implementation, wait_run
 from pydantic import SecretStr
 from test_approvals import calls, prime
+from test_provider import call, response
 from test_settings import FakeVault, profile
 
-from corel_agent.contracts import AgentError, Completion, NativeToolCall
+from corel_agent.contracts import AgentError, Completion, NativeToolCall, new_id
+from corel_agent.provider import Provider
 
 
 class FakeProvider:
@@ -146,6 +150,66 @@ async def test_next_run_in_same_conversation_receives_previous_finished_dialog(r
     assert any(item.get('role') == 'user' and item.get('content') == cmd.message for item in history)
     assert any(item.get('role') == 'assistant' and item.get('content') == 'Готово' for item in history)
     assert history[-1]['content'] == 'Продолжи прежний ответ'
+
+
+async def test_external_provider_receives_stdio_preview_without_previous_provider_dialog(runtime, store):
+    _, cmd = await configure(runtime, store, [completion()])
+    first = await runtime.start(cmd)
+    await wait_run(store, first.id)
+    profile = (await runtime.settings.list_profiles())[0]
+    remote = profile.model_copy(update={"base_url": "https://provider.example/v1", "local": False,
+                                        "stream_responses": False})
+    await runtime.settings.save(remote, SecretStr("new-fixture-key"))
+    requests = []
+
+    def endpoint(request):
+        requests.append(json.loads(request.content))
+        assert request.url == httpx.URL("https://provider.example/v1/chat/completions")
+        assert request.headers["authorization"] == "Bearer new-fixture-key"
+        assert cmd.message not in [item["content"] for item in requests[-1]["messages"]]
+        if len(requests) == 1:
+            assert any(item["function"]["name"] == "corel_preview" for item in requests[-1]["tools"])
+            return httpx.Response(200, json=response([call("corel_preview", "{}")], content=None))
+        messages = requests[-1]["messages"]
+        assert any(item["role"] == "tool" and item["tool_call_id"] == "call-1" for item in messages)
+        assert any(block["image_url"]["url"].startswith("data:image/png;base64,")
+                   for item in messages if isinstance(item["content"], list)
+                   for block in item["content"] if block["type"] == "image_url")
+        return httpx.Response(200, json=response())
+
+    runtime.provider_factory = lambda frozen: Provider(
+        frozen.profile, frozen.secret, transport=httpx.MockTransport(endpoint))
+    run = await runtime.start(cmd.model_copy(update={"client_request_id": new_id(),
+                                                    "message": "Получить тестовое PNG-превью"}))
+    assert (await wait_run(store, run.id)).status == "completed"
+    assert len(requests) == 2 and len(calls(store, "corel_preview")) == 1
+    assert any(item["text"] == cmd.message for item in await store.get_messages(cmd.conversation_id))
+
+
+async def test_external_provider_disconnect_after_edit_does_not_repeat_job(runtime, store):
+    _, cmd = await configure(runtime, store, [])
+    requests = []
+
+    def endpoint(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(200, json=response([call(
+                "corel_edit_text", json.dumps(drawing_arguments("Тест")))], content=None))
+        raise httpx.ReadError("Тестовый обрыв API после правки", request=request)
+
+    profile = (await runtime.settings.list_profiles())[0]
+    await runtime.settings.save(profile.model_copy(update={
+        "base_url": "https://provider.example/v1", "local": False, "stream_responses": False,
+    }), SecretStr("remote-fixture-key"))
+    runtime.provider_factory = lambda frozen: Provider(
+        frozen.profile, frozen.secret, transport=httpx.MockTransport(endpoint))
+    run = await runtime.start(cmd)
+    assert (await wait_run(store, run.id)).status == "failed"
+    repeated = await runtime.start(cmd)
+    assert repeated.id == run.id and repeated.status == "failed"
+    assert len(requests) == 2 and len(calls(store, "corel_edit_text")) == 1
+    assert any(event.type == "error" and event.data.code == "PROVIDER_UNAVAILABLE"
+               for event in await store.get_events(run.id))
 
 
 async def test_background_drawing_executes_and_postchecks_without_confirmation(runtime, store):

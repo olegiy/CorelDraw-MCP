@@ -87,8 +87,10 @@ def test_offline_openapi_includes_typed_events_and_error_contract():
 
 
 async def test_profile_native_and_image_test_does_not_call_corel(client, runtime, store, monkeypatch):
+    import io
     import json
 
+    from PIL import Image
     from test_provider import call, response
 
     from corel_agent.assets import decode_png
@@ -100,8 +102,13 @@ async def test_profile_native_and_image_test_does_not_call_corel(client, runtime
         payload = json.loads(request.content)
         assert payload['tools'][0]['function']['name'] == 'corel_agent_probe'
         image = next(item for item in payload['messages'][0]['content'] if item['type'] == 'image_url')
-        assert decode_png(ImageBlock(mime_type='image/png', data=image['image_url']['url'].split(',', 1)[1]))[1:] == (1, 1)
-        return httpx.Response(200, json=response([call('corel_agent_probe', '{"ok":true,"pixel_color":"red"}')]))
+        data, width, height = decode_png(ImageBlock(
+            mime_type='image/png', data=image['image_url']['url'].split(',', 1)[1]))
+        assert (width, height) == (64, 64)
+        with Image.open(io.BytesIO(data)) as png:
+            color = {(255, 0, 0): 'red', (0, 128, 0): 'green', (0, 0, 255): 'blue'}[png.getpixel((32, 32))]
+        return httpx.Response(200, json=response([call(
+            'corel_agent_probe', json.dumps({'ok': True, 'pixel_color': color}))]))
     monkeypatch.setattr(implementation("app"), "Provider", lambda profile, secret: Provider(
         profile.model_copy(update={'stream_responses': False}), secret, transport=httpx.MockTransport(handler)))
     item = profile()
@@ -118,6 +125,7 @@ async def test_incompatible_model_probe_fails_without_retry(client, store, monke
 
     from corel_agent.provider import Provider
     requests = []
+    monkeypatch.setattr(implementation('provider_probe').secrets, 'choice', lambda colors: 'red')
     def handler(request):
         requests.append(request)
         return httpx.Response(status, json=response([call('corel_agent_probe',
