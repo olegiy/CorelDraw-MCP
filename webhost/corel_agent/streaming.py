@@ -34,7 +34,7 @@ class CompletionStream:
         if not isinstance(data, dict) or "error" in data:
             raise ValueError("Invalid stream")
         choices = data.get("choices")
-        if choices == [] and isinstance(data.get("usage"), dict):
+        if choices == []:
             return ""
         if not isinstance(choices, list) or len(choices) != 1:
             raise ValueError("Invalid choices")

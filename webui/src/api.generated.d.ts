@@ -1012,7 +1012,7 @@ export interface components {
             operation_id: string;
             /**
              * Policy Version
-             * @default 3
+             * @default 4
              */
             policy_version: number;
             /**
@@ -1034,6 +1034,11 @@ export interface components {
         };
         /** ProfileSnapshot */
         ProfileSnapshot: {
+            /**
+             * Allow Lan Http
+             * @default false
+             */
+            allow_lan_http: boolean;
             /** Base Url */
             base_url: string;
             /** Credential Revision */
@@ -1049,6 +1054,8 @@ export interface components {
             model: string;
             /** Name */
             name: string;
+            /** Reasoning Effort */
+            reasoning_effort?: "max" | null;
             /**
              * Stream Responses
              * @default true

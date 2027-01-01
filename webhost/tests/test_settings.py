@@ -2,7 +2,7 @@ import json
 
 import pytest
 from conftest import implementation
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from corel_agent.contracts import AgentError, ProfileSnapshot, new_id
 
@@ -149,6 +149,16 @@ async def test_local_flag_cannot_label_remote_provider_as_local(tmp_path):
     with pytest.raises(AgentError) as caught:
         await settings.save(profile(base_url="https://example.test/v1", local=True), SecretStr("fixture-key"))
     assert caught.value.code == "LOCAL_PROVIDER_INVALID"
+
+
+def test_plain_http_requires_explicit_private_lan_address():
+    url = "http://192.168.10.5:20128/v1"
+    with pytest.raises(ValidationError):
+        profile(base_url=url, local=False)
+    assert profile(base_url=url, local=False, allow_lan_http=True).base_url == url
+    for outside_lan in ("http://example.test/v1", "http://1.1.1.1/v1", "http://[fd00::1]/v1"):
+        with pytest.raises(ValidationError):
+            profile(base_url=outside_lan, local=False, allow_lan_http=True)
 
 
 @pytest.fixture

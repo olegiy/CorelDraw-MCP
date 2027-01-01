@@ -46,16 +46,20 @@ async def check(profile, secret):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    usage = "Команда проверки: python -m corel_agent.provider_probe API_URL МОДЕЛЬ"
+    usage = ("Команда проверки: python -m corel_agent.provider_probe API_URL МОДЕЛЬ "
+             "[--max] [--lan-http] [--no-stream]")
     if args in (["-h"], ["--help"]):
         print(usage)
         return 0
-    if len(args) != 2:
+    if len(args) < 2 or set(args[2:]) - {"--max", "--lan-http", "--no-stream"}:
         print(usage, file=sys.stderr)
         return 2
     try:
-        url, model = args
-        profile = ProfileSnapshot(id=new_id(), name="Проверка API", base_url=url, model=model)
+        url, model = args[:2]
+        profile = ProfileSnapshot(id=new_id(), name="Проверка API", base_url=url, model=model,
+                                  reasoning_effort="max" if "--max" in args[2:] else None,
+                                  allow_lan_http="--lan-http" in args[2:],
+                                  stream_responses="--no-stream" not in args[2:])
         if not sys.stdin.isatty():
             print("Запустите проверку в интерактивном терминале для скрытого ввода ключа.",
                   file=sys.stderr)

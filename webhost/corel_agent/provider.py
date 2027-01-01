@@ -82,6 +82,8 @@ class Provider:
         async with self._slot:
             payload = {"model": self.profile.model, "messages": history,
                        "stream": self.profile.stream_responses}
+            if self.profile.reasoning_effort is not None:
+                payload["reasoning_effort"] = self.profile.reasoning_effort
             if tools:
                 payload["tools"] = [{"type": "function", "function": {"name": tool.name,
                     "description": tool.description, "parameters": tool.input_schema}} for tool in tools]

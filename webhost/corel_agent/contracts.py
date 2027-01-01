@@ -14,6 +14,7 @@ from pydantic import (
     StrictBool,
     TypeAdapter,
     field_validator,
+    model_validator,
 )
 
 Id = Annotated[str, Field(pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")]
@@ -28,6 +29,8 @@ TERMINAL_STATUSES = frozenset({
     "interrupted",
 })
 JobStatus = Literal["running", "timed_out", "succeeded", "failed", "unknown"]
+PRIVATE_IPV4_NETWORKS = tuple(ipaddress.IPv4Network(cidr)
+                              for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
 def new_id() -> str:
@@ -62,6 +65,8 @@ class ProfileSnapshot(DTO):
     model: str = Field(min_length=1, max_length=200)
     local: StrictBool = False
     stream_responses: StrictBool = True
+    allow_lan_http: StrictBool = False
+    reasoning_effort: Literal["max"] | None = None
     credential_revision: Id = Field(default_factory=new_id)
 
     @field_validator("base_url")
@@ -77,14 +82,21 @@ class ProfileSnapshot(DTO):
                 raise ValueError
         except ValueError:
             raise ValueError("Нужен HTTP(S)-адрес API без credentials, query и fragment.") from None
-        if url.scheme == "http":
-            try:
-                local = ipaddress.ip_address(url.hostname).is_loopback
-            except ValueError:
-                local = url.hostname.lower() == "localhost"
-            if not local:
-                raise ValueError("HTTP разрешён только для loopback API.")
         return value.rstrip("/")
+
+    @model_validator(mode="after")
+    def validate_http_transport(self):
+        url = urlsplit(self.base_url)
+        if url.scheme == "https" or url.hostname == "localhost":
+            return self
+        try:
+            address = ipaddress.ip_address(url.hostname)
+        except ValueError:
+            raise ValueError("Внешний DNS-адрес API должен использовать HTTPS.") from None
+        if address.is_loopback or (self.allow_lan_http and isinstance(address, ipaddress.IPv4Address)
+                                   and any(address in network for network in PRIVATE_IPV4_NETWORKS)):
+            return self
+        raise ValueError("HTTP доступен для loopback и явно разрешённых частных IPv4-адресов.")
 
 
 class ToolDefinition(DTO):

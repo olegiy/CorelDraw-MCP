@@ -133,7 +133,15 @@ export default function App() {
   async function saveProfile(model: string, baseUrl: string, key: string) {
     try {
       const id = profileId ?? crypto.randomUUID();
-      const saved = await api<components['schemas']['ProfileSnapshot']>(`/profiles/${id}`, { method: 'PUT', body: JSON.stringify({ profile: { id, name: model, model, base_url: baseUrl, local: ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseUrl).hostname) }, ...(key ? { api_key: key } : {}) }) });
+      const sameAddress = profile?.base_url === baseUrl.replace(/\/+$/, '');
+      const sameModel = sameAddress && profile?.model === model;
+      const settings = { id, name: model, model, base_url: baseUrl,
+        local: ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseUrl).hostname),
+        allow_lan_http: sameAddress && profile?.allow_lan_http === true,
+        reasoning_effort: sameModel ? profile?.reasoning_effort : undefined,
+        stream_responses: sameModel ? profile?.stream_responses : undefined };
+      const saved = await api<components['schemas']['ProfileSnapshot']>(`/profiles/${id}`,
+        { method: 'PUT', body: JSON.stringify({ profile: settings, ...(key ? { api_key: key } : {}) }) });
       setProfileId(saved.id);
       setProfile(saved);
     } catch (error) { throw error instanceof Error ? error : new Error('Профиль не сохранён.'); }
@@ -149,7 +157,7 @@ export default function App() {
        <RecoveryPanel busy={busy} refreshKey={run?.status} />
       <section className="panel"><h2>История</h2><button disabled={busy} onClick={() => { setConversation(crypto.randomUUID()); setRun(null); setMessages([]); setOperations([]); setPreview(null); setHistoryWarnings([]); setDocumentId(''); }}>Новая переписка</button>{runs.map(item => <button key={item.id} disabled={busy && item.id !== run?.id} onClick={() => { watermark.current = { id: item.id, seq: item.last_seq }; setConversation(item.conversation_id); setRun(item); setDocumentId(item.document_id ?? ''); setOutputDirectory(item.output_directory ?? null); }}>{item.kind} · {item.status}</button>)}</section></div>
       <section className="panel"><h2>Операции</h2><p role="status">{run ? `Состояние: ${run.status}` : 'Подключение к CorelDRAW выполняется только по явному запросу.'}</p>
-        <p data-testid="provider-scope">Следующий запрос: {profile ? `${profile.model} · ${profile.base_url} · Контекст передаётся автоматически; PNG-превью — только по явной просьбе пользователя` : 'модель не выбрана'}</p>
+        <p data-testid="provider-scope">Следующий запрос: {profile ? `${profile.model} · ${profile.base_url}${profile.reasoning_effort ? ` · режим ${profile.reasoning_effort}` : ''} · Контекст передаётся автоматически; PNG-превью — только по явной просьбе пользователя` : 'модель не выбрана'}</p>
         <p data-testid="save-destination">Save выбранного CDR: {(documents.items ?? []).find(item => item.document_id === documentId)?.path || 'текущий путь отсутствует; нужен явный Save As'}</p>
         {run?.profile ? <p>Зафиксированный профиль Run: {run.profile.model} · {run.profile.base_url}</p> : null}
         {error ? <p role="alert" className="error">{error}</p> : null}

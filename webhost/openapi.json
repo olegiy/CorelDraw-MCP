@@ -1348,7 +1348,7 @@
             "type": "string"
           },
           "policy_version": {
-            "default": 3,
+            "default": 4,
             "title": "Policy Version",
             "type": "integer"
           },
@@ -1412,6 +1412,11 @@
       "ProfileSnapshot": {
         "additionalProperties": false,
         "properties": {
+          "allow_lan_http": {
+            "default": false,
+            "title": "Allow Lan Http",
+            "type": "boolean"
+          },
           "base_url": {
             "maxLength": 1024,
             "minLength": 1,
@@ -1444,6 +1449,18 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "const": "max",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "stream_responses": {
             "default": true,

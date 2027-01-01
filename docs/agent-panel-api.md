@@ -52,6 +52,7 @@ SSE `/runs/{id}/events` использует `event:update`, `id:seq`, heartbeat
 consent/capability flags; контекст автоматически включается в запрос, а
 проверенный PNG-превью прикладывается только после явной просьбы пользователя.
 Смена API-адреса создаёт новую ревизию ключа. Для повторного использования ключа при смене модели оставьте прежний API-адрес. В запрос к модели включается история запусков той же переписки для текущего API-адреса.
+Поле `reasoning_effort: "max"` передаёт этот режим в запрос модели. Профиль с `allow_lan_http: true` принимает HTTP для числового частного IPv4-адреса. Для других внешних адресов используется HTTPS. Поле `stream_responses: false` выбирает обычный ответ JSON вместо SSE.
 `POST /profiles/{id}/test` использует синтетический PNG и
 native tool probe без CorelDRAW, документов и текстового fallback.
 `GET/PUT /workspace` задают `output_directory: str | None`, не allowlist.
