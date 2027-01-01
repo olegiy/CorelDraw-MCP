@@ -267,7 +267,7 @@ public partial class DockWindow : Window
         ClearButton.IsEnabled = !analysisActive && !reviewActive && RealQueue.HasItems;
     }
 
-    private static string Area(double squareMetres) => squareMetres.ToString("0.######", CultureInfo.GetCultureInfo("ru-RU")) + " м²";
+    private static string Area(double squareMetres) => Presentation.Measurement(squareMetres) + " м²";
 
     private void SelectOrder(object sender, SelectionChangedEventArgs args)
     {

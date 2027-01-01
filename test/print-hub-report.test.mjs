@@ -4,9 +4,10 @@ import { mkdtemp,readFile,writeFile,mkdir,readdir,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { calculatePrice } from '../tools/print-hub/bridge/pricing.mjs';
 import { publishLight,history,renderReport } from '../tools/print-hub/bridge/reports.mjs';
-import { exportOrders,hasRuntime } from '../.agents/skills/coreldraw-order-estimate/scripts/export.mjs';
+import { exportOrders,hasRuntime,runtime } from '../.agents/skills/coreldraw-order-estimate/scripts/export.mjs';
 
 const price=(rate=500)=>({version:'Тариф '+rate,unit:'RUB/m2',rates:[{material:'Матовая',cut:'нет',rate}]});
 function sample(path='C:\\test.cdr', sha='a'.repeat(64)) {
@@ -73,9 +74,23 @@ test('сохранённый расчёт выгружается существ�
   const data=Buffer.from('Собственный тестовый CDR');
   const path=join(dir,'пример.cdr');
   await writeFile(path,data);
-  const report=calc(sample(path,createHash('sha256').update(data).digest('hex')));
+  const s=sample(path,createHash('sha256').update(data).digest('hex'));
+  s.position.widthMm=485.76659732611927;
+  s.position.heightMm=193.0828250600528;
+  const report=calc(s);
+  assert.equal(report.area,s.position.widthMm*s.position.heightMm/1e6);
+  assert.match(renderReport(report),/485,8 × 193,1/u);
+  assert.match(renderReport(report),/0,09379 м²/u);
+  assert.doesNotMatch(renderReport({...report,reportVersion:2}),/Габариты, мм/u);
   const target=join(dir,'выгрузка');
   await exportOrders(report.exportInput,target);
-  assert((await readFile(join(target,'Сводный расчёт.xlsx'))).length>1000);
+  const zip=await createRequire(join(runtime,'package.json'))('jszip').loadAsync(await readFile(join(target,'Сводный расчёт.xlsx')));
+  const sheet=await zip.file('xl/worksheets/sheet2.xml').async('string');
+  const styles=await zip.file('xl/styles.xml').async('string');
+  assert.match(sheet,/sqref="H6:J6"/u);
+  assert.match(sheet,/sqref="M6:O6"/u);
+  assert.match(styles,/<(?:\w+:)?dxf>\s*<(?:\w+:)?numFmt\b[^>]*formatCode="0\.00000"/u);
+  assert.match(sheet,/485\.766597326119/u);
+  assert.match(sheet,/\(H6\+J6\)\*\(I6\+J6\)/u);
   assert.equal(await readFile(path,'utf8'),data.toString('utf8'));
 });

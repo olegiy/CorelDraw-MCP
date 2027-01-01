@@ -74,11 +74,11 @@ public partial class QuestionEditor : UserControl
         Questions.Text = string.Join("\n", position.Issues.Select(issue => issue.Message));
         Feedback.Text = "";
         var dimensions = position.WidthMm is double width && position.HeightMm is double height
-            ? $"\nГабариты · {width:0.###} × {height:0.###} мм" : "";
+            ? $"\nГабариты · {Presentation.Measurement(width)} × {Presentation.Measurement(height)} мм" : "";
         var areas = position.ProductsArea is double products && position.PrintArea is double print
-            ? $"\nПлощадь изделий / площадь печати · {products:0.######} / {print:0.######} м²" : "";
+            ? $"\nПлощадь изделий / площадь печати · {Presentation.Measurement(products)} / {Presentation.Measurement(print)} м²" : "";
         var orderArea = position.VersionRole == "assignment" ? "\nЗадание учтено в печатной версии." :
-            position.OrderArea is double total ? $"\nПлощадь заказа для проверки · {total:0.######} м²" : "";
+            position.OrderArea is double total ? $"\nПлощадь заказа для проверки · {Presentation.Measurement(total)} м²" : "";
         var excluded = position.ExcludedMethods.Count > 0
             ? "\nОтклонены\n" + string.Join("\n", position.ExcludedMethods.Select(MethodLabel)) : "";
         Rules.Text = MethodLabel(position.Method) + "\n" + position.Reason + dimensions + areas + orderArea + excluded +
@@ -90,12 +90,12 @@ public partial class QuestionEditor : UserControl
         if (VersionChoices.SelectedItem is not VersionRow row) return;
         var version = row.Version;
         var area = version.Comparison is VersionComparison comparison
-            ? $"\nОтклонение площади · {comparison.Delta:0.######} м²" +
+            ? $"\nОтклонение площади · {Presentation.Measurement(comparison.Delta)} м²" +
                 (comparison.Percent is double percent ? $" ({percent:0.##}%)." : ".")
             : "";
         Versions.Text = row.Label + "\n" +
             (version.ContourCount is int count ? $"Контуров · {count}. " : "") +
-            (version.MaxDeviationMm is double deviation ? $"Отклонение габаритов · {deviation:0.###} мм. " : "") +
+            (version.MaxDeviationMm is double deviation ? $"Отклонение габаритов · {Presentation.Measurement(deviation)} мм. " : "") +
             (version.Evidence is string evidence ? evidence + " " : "") + version.Reason + area;
         VersionFields.Visibility = version.SourceBinding is null || version.PrintBinding is null
             ? Visibility.Collapsed : Visibility.Visible;

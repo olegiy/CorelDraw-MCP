@@ -82,7 +82,7 @@ export function calculatePrice(decision, snapshots, priceList, approved, generat
   const total = approved && !issues.length ? summary?.totals.price ?? null : null;
   const files = reports.map(f => ({source:f.source,positions:f.items.map(row => ({...row,
     price:approved ? row.price : null})),questions:f.questions,warnings:f.warnings}));
-  return {reportVersion:2,orderId:decision.orderId,revision:decision.revision,generatedAt,
+  return {reportVersion:3,orderId:decision.orderId,revision:decision.revision,generatedAt,
     rulesVersion:decision.rulesVersion ?? rulesVersion,priceVersion:version,...denomination,
     approved,total,area:summary?.totals.confirmed_order_area ?? null,preliminaryArea:summary?.totals.preliminary_area ?? null,
     issues:[...new Set(issues)],files,assignment:preceding.map(b=>({binding:b,path:snapshots[b.fileIndex].path})),

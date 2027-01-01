@@ -11,7 +11,7 @@ const sources = orders.flatMap(({ dir, report, files }) => files.map(file =>
 const records = sources.flatMap(source => source.file.items.map(row => ({ ...source, row })));
 const last = 5 + records.length;
 const col = index => String.fromCharCode(66 + index);
-const area = '0.000000', money = '#,##0.00';
+const money = '#,##0.00';
 const key = s => s?.trim().toLowerCase().replaceAll('ё','е').replace(/\s+/gu,' ');
 const materialNames = new Map();
 for (const name of [...records.map(r => r.row.material), ...prices.map(p => p.material)])
@@ -42,6 +42,19 @@ const format = (s, address, code) => {
   block.setNumberFormat(code);
   block.format.horizontalAlignment = 'right';
 };
+function formatMeasurements(s, address) {
+  const first = address.split(':')[0];
+  const block = range(s,address);
+  format(s,address,'[=0]0;0.000E+00');
+  for (let exponent = 3; exponent >= -5; exponent--) {
+    // At 9.9995 the fourth significant digit rounds into the next order of magnitude.
+    const lower = `9.9995E${exponent - 1}`;
+    const upper = `9.9995E${exponent}`;
+    const numberFormat = exponent === 3 ? '0' : '0.'+'0'.repeat(3-exponent);
+    block.conditionalFormats.addCustom(`=AND(ISNUMBER(${first}),ABS(${first})>=${lower},ABS(${first})<${upper})`,
+      { numberFormat });
+  }
+}
 function sheet(s, title, labels, widths, values) {
   const end = col(labels.length-1), bottom = 5 + values.length;
   s.showGridLines = false;
@@ -138,10 +151,10 @@ for (const [i,{row}] of records.entries()) {
     set(positions,'R'+n,`=IF(AND(COUNT(Q${n},L${n})=2,L${n}>=K${n}),N${n}*Q${n},"")`);
   }
 }
-format(positions,'H6:J'+last,'0.0000');
-format(positions,'M6:O'+last,area);
+formatMeasurements(positions,'H6:J'+last);
+formatMeasurements(positions,'M6:O'+last);
 format(positions,'Q6:R'+last,money);
-format(positions,'S6:T'+last,area);
+formatMeasurements(positions,'S6:T'+last);
 states(positions,'P6:P'+last);
 range(positions,'B'+(last+2)).values = [['При пустом тираже в оценку входит один размещённый комплект. Для спорных позиций стоимость не начисляется.']];
 
@@ -163,7 +176,7 @@ for (const [i,order] of orders.entries()) {
 }
 total(summary,end+1,'I',['C','D','E','F']);
 set(summary,'G'+(end+1),`=IF(COUNT(G6:G${end})=ROWS(G6:G${end}),SUM(G6:G${end}),"")`);
-format(summary,'D6:F'+(end+1),area);
+formatMeasurements(summary,'D6:F'+(end+1));
 format(summary,'G6:G'+(end+1),money);
 states(summary,'H6:H'+end);
 range(summary,'B'+(end+3)).values = [['Спорные позиции уже входят в оценку. Стоимость появится после подтверждения всех позиций и ввода ставок.']];
@@ -179,7 +192,7 @@ function breakdown(s,title,header,src,names) {
       set(s,c+n,`=SUMIF(${keys},${criterion},'Позиции'!${from}6:${from}${last})`);
   }
   total(s,stop+1,'F',['C','D','E','F']);
-  format(s,'D6:F'+(stop+1),area);
+  formatMeasurements(s,'D6:F'+(stop+1));
 }
 breakdown(materials,'Расход по материалам','Материал','F',records.map(({row})=>materialNames.get(key(row.material))??'Не указан'));
 breakdown(cutting,'Площадь по виду работ','Резка','G',records.map(({row})=>row.cut??'Не уточнена'));

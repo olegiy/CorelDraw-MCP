@@ -7,7 +7,8 @@ import { tmpdir, homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, parse, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { manifest, calculateFile, keyFor, fileReport, summarize, schema } from './report-model.mjs';
-import { orderHtml, indexHtml, format } from './report-html.mjs';
+import { orderHtml, indexHtml } from './report-html.mjs';
+import { measurement } from './measurement-format.mjs';
 import { materialKey } from './estimate.mjs';
 import { currencySymbol, defaultCurrency } from './currency.mjs';
 
@@ -45,11 +46,11 @@ function unique(name, seen) {
 function label(report) {
   const { items, totals, status } = report;
   const row = items.length === 1 ? items[0] : null;
-  let area = format(totals.preliminary_area);
+  let area = measurement(totals.preliminary_area);
   if (row?.products_area && (row.quantity === row.placed || !row.quantity))
-    area = format(row.products_area) + ' из ' + area;
+    area = measurement(row.products_area) + ' из ' + area;
   else if (row && row.quantity > row.placed)
-    area = format(row.area / row.quantity) + ' × ' + row.quantity + ' = ' + area;
+    area = measurement(row.area / row.quantity) + ' × ' + row.quantity + ' = ' + area;
   const cut = items.every(r => r.cut === 'да') ? ' Р' : items.every(r => r.cut === 'нет') ? ' БР' : '';
   return `[${area} м²${cut}${status === 'Рассчитано' ? '' : ' ПРОВЕРИТЬ'}]`;
 }
@@ -68,7 +69,7 @@ function buildOrder({ name, customer, files }, rates, now, folders, currency) {
   }
   const seen = new Set(), subdirs = new Set();
   for (const group of materials.values()) {
-    const subdir = materials.size > 1 ? unique(safe(group.material, 36) + ' — ' + format(group.area) + ' м²', subdirs) + '/' : '';
+    const subdir = materials.size > 1 ? unique(safe(group.material, 36) + ' — ' + measurement(group.area) + ' м²', subdirs) + '/' : '';
     for (const f of group.files) {
       const original = parse(f.source.original_name).name.replace(/\s*\[[^\]]*м²[^\]]*\]$/iu, '');
       const stem = unique(subdir + safe(original, 52) + ' ' + label(f), seen);
@@ -77,7 +78,7 @@ function buildOrder({ name, customer, files }, rates, now, folders, currency) {
   }
   const checked = reports.map(f => fileReport.parse(f));
   const report = summarize(checked);
-  const dir = unique(`${safe(name, 55)} — ${format(report.totals.preliminary_area)} м² — ${report.status}`, folders);
+  const dir = unique(`${safe(name, 55)} — ${measurement(report.totals.preliminary_area)} м² — ${report.status}`, folders);
   return { dir, report, files: checked };
 }
 

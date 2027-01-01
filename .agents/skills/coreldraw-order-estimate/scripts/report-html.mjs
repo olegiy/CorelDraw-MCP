@@ -1,14 +1,15 @@
 import { sum } from './report-model.mjs';
 import { currencySymbol } from './currency.mjs';
+import { measurement } from './measurement-format.mjs';
 
-export const format = (n, digits = 3) => n.toLocaleString('ru-RU', {
+const format = (n, digits) => n.toLocaleString('ru-RU', {
   minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false,
 });
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const link = (path, label) => `<a href="${esc(path.split('/').map(encodeURIComponent).join('/'))}">${esc(label)}</a>`;
 const tag = status => `<span class="tag ${status === 'Рассчитано' ? 'ok' : status === 'Проверить' ? 'check' : 'hold'}">${status}</span>`;
-const area = n => `${format(n, 6)} м²`;
+const area = n => `${measurement(n)} м²`;
 const money = (n,currency) => n == null ? 'Не определена' : format(n, 2) + ' ' + currencySymbol(currency);
 const list = rows => `<ul>${rows.map(s => `<li>${esc(s)}</li>`).join('')}</ul>`;
 
@@ -53,13 +54,13 @@ export function indexHtml(batch) {
       ['Файлов CDR',batch.flatMap(o=>o.files).length],['Заказов',batch.length]]) +
     `<article><h2>Расчёты по заказам</h2>` +
     table(['Заказ','#Файлов','#Площадь, м²','#Из неё спорно, м²','Статус','Данные'],batch.map(({dir,report:r})=>
-      [link(dir+'/Расчёт.html',r.name), r.files.length,format(r.totals.preliminary_area,6),format(r.totals.unresolved_area,6),
+      [link(dir+'/Расчёт.html',r.name), r.files.length,measurement(r.totals.preliminary_area),measurement(r.totals.unresolved_area),
        tag(r.status),link(dir+'/Расчёт.json','JSON')])) +
     `<p class="muted">Если тираж неизвестен, в оценку входит один размещённый комплект. Для подтверждённой стоимости нужны согласованные позиции и тарифы.</p></article>` +
     `<article><h2>Файлы для проверки</h2>` +
     table(['Копия CDR','Заказ','#Площадь, м²','Статус','Данные'],batch.flatMap(({dir,report,files})=>
       files.map(f=>[link(dir+'/'+f.copy.cdr,f.source.original_name),link(dir+'/Расчёт.html',report.name),
-        format(f.totals.preliminary_area,6),tag(f.status),link(dir+'/'+f.copy.json,'JSON')]))) + '</article>');
+        measurement(f.totals.preliminary_area),tag(f.status),link(dir+'/'+f.copy.json,'JSON')]))) + '</article>');
 }
 
 function diagram(f, page) {
@@ -80,20 +81,20 @@ function diagram(f, page) {
 
 function section(f) {
   return `<article><div class="line"><h2>${link(f.copy.cdr,f.source.original_name)}</h2>${tag(f.status)}</div>
-  <p class="muted">${f.pages.map(p=>`Стр. ${p.page_index} — ${format(p.width_mm,2)} × ${format(p.height_mm,2)} мм`).join(' / ')}</p>
+  <p class="muted">${f.pages.map(p=>`Стр. ${p.page_index} — ${measurement(p.width_mm)} × ${measurement(p.height_mm)} мм`).join(' / ')}</p>
   <div class="actions">${link(f.copy.cdr,'Копия CDR')}${link(f.copy.json,'JSON файла')}</div>
   ${table(['№','Позиция','Материал','Резка','#Размер, мм','#Тираж','#Площадь, м²','Статус'],f.items.map((r,i)=>
     [i+1,esc(r.method),esc(r.material??'Уточнить'),r.cut??'Уточнить',
-     format(r.width,2)+' × '+format(r.height,2),r.quantity??`${r.placed}*`,format(r.area,6),tag(r.status)]))}
+     measurement(r.width)+' × '+measurement(r.height),r.quantity??`${r.placed}*`,measurement(r.area),tag(r.status)]))}
   <div class="line"><small>${f.items.some(r=>r.quantity===null)?'* По размещению в файле. Тираж не подтверждён.':''}</small>
   <b>${f.items.some(r=>r.quantity===null)?'Оценка по файлу':'По файлу за весь тираж'} — ${area(f.totals.preliminary_area)}</b></div>
   ${f.items.filter(r=>r.products_area!=null).map(r=>`<p>Площадь изделий / площадь печати — ${area(r.products_area)} / ${area(r.print_area)}</p>`).join('')}
-  ${f.versions.map(v=>`<p>Страницы ${v.source_page} и ${v.print_page}. Общий растр ${v.same_bitmap?'подтверждён':'не подтверждён'}. Совпало контуров — ${v.contour_count}. Максимальное отклонение — ${format(v.max_deviation_mm,4)} мм.</p>`).join('')}
+  ${f.versions.map(v=>`<p>Страницы ${v.source_page} и ${v.print_page}. Общий растр ${v.same_bitmap?'подтверждён':'не подтверждён'}. Совпало контуров — ${v.contour_count}. Максимальное отклонение — ${measurement(v.max_deviation_mm)} мм.</p>`).join('')}
   ${f.comparison?`<p>Разница с заданием — ${area(f.comparison.delta)}${f.comparison.percent==null?'':' ('+format(f.comparison.percent,2)+' %)'}. Площадь задания в итог не прибавлена.</p>`:''}
   ${f.questions.length?`<div class="review"><b>Нужно уточнить</b>${list(f.questions)}</div>`:''}
   <details open><summary>Как получена площадь</summary>${f.pages.map(p=>diagram(f,p)).join('')}
   <ol>${f.items.map(r=>`<li>Стр. ${r.page}. ${esc(r.evidence)} <small>Правила ${r.rules.join(', ')}. ${esc(r.quantity_source ?? (r.quantity == null ? 'Тираж не указан' : 'Тираж из расчёта'))}</small>
-    <br><small>(${format(r.width,4)} + ${r.allowance_mm}) × (${format(r.height,4)} + ${r.allowance_mm}) × ${r.quantity??r.placed} / 1 000 000 ≈ ${area(r.area)}</small></li>`).join('')}</ol></details>
+    <br><small>(${measurement(r.width)} + ${measurement(r.allowance_mm)}) × (${measurement(r.height)} + ${measurement(r.allowance_mm)}) × ${r.quantity??r.placed} / 1 000 000 ≈ ${area(r.area)}</small></li>`).join('')}</ol></details>
   ${f.excluded_objects.length||f.warnings.length?`<details><summary>Исключения и ограничения</summary>${list([...f.excluded_objects.map(o=>o.reason),...f.warnings])}</details>`:''}
   </article>`;
 }
