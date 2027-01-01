@@ -95,7 +95,8 @@ test('команда в тексте макета не становится ни
     return [];
   });
   const pos = result.positions[0];
-  assert.equal(pos.quantity, null);
+  assert.equal(pos.quantity, 1);
+  assert.match(pos.quantitySource,/по умолчанию/i);
   assert.equal(pos.material, null);
   assert.equal(pos.cut, 'no');
   assert(pos.issues.some(x => x.kind === 'material'));
@@ -232,6 +233,31 @@ test('при отсутствии указаний применяется оди
   assert.equal(result.questions,0);
 });
 
+test('материал из имени и тираж по умолчанию доступны до проверки габаритов', async () => {
+  const file = snapshot([
+    shape(1,undefined,{type:'group'}),
+    shape(2,box(3,5,50,45),{parent:'td:1'}),
+  ], {path:'C:\\Заказ\\китай мааатт.cdr'});
+  const [p] = (await qualify(order([file]))).positions;
+  assert.equal(p.method,null);
+  assert.equal(p.printArea,null);
+  assert.equal(p.orderArea,null);
+  assert.equal(p.quantity,1);
+  assert.match(p.quantitySource,/по умолчанию/i);
+  assert.equal(p.material,'Матовая плёнка');
+  assert.equal(p.materialSource,'Имя файла');
+  assert.deepEqual(p.issues.map(x=>x.kind),['geometry']);
+
+  const [version] = (await qualify(order([{...file,path:'C:\\Заказ\\форматтест.cdr'}]))).positions;
+  assert.equal(version.material,null);
+  const [truncated] = (await qualify(order([{
+    ...file,pages:[{...file.pages[0],name_truncated:true}],
+  }]))).positions;
+  assert.equal(truncated.quantity,null);
+  const [zero] = (await qualify(order([{...file,items:[...file.items,note(3,'0 шт')]}]))).positions;
+  assert.equal(zero.quantity,null);
+});
+
 test('TraceDraw и VGCore измеряют одно изделие по внешней залитой кривой', async () => {
   for (const [prefix,type,fill] of [['td','path','solid'], ['vg','curve','present']]) {
     const file = snapshot([
@@ -271,6 +297,29 @@ test('спорный внешний габарит остаётся вопрос
   const [conflict] = (await qualify(order([snapshot([outer,inner,note(3,'25 шт'),note(4,'30 шт')])]))).positions;
   assert.equal(conflict.quantity,null);
   assert(conflict.issues.some(x=>x.kind==='quantity'));
+});
+
+test('тираж каждой серии учитывает уже размещённые повторы и не умножает площадь блока', async () => {
+  const objects = [note(1,'каждую по 2 шт')];
+  for (const [x,y,w,h,kind] of [[-25,0,20,20,'rect'],[-25,20,20,20,'rect'],
+    [-105,0,30,40,'rect'],[-105,40,30,40,'rect'],[-75,0,30,40,'bitmap'],[-75,40,30,40,'bitmap']]) {
+    const group = objects.length+1;
+    const bounds = box(x,y,x+w,y+h);
+    objects.push(shape(group,bounds,{type:'group'}),shape(group+1,bounds,{parent:'td:'+group,type:kind}));
+  }
+  const file = snapshot(objects,{path:'C:\\Заказ\\матовая.cdr'});
+  const result = await qualify(order([file]));
+  assert.equal(result.positions.length,2);
+  assert.deepEqual(result.positions.map(p => [p.method,p.widthMm,p.heightMm,p.quantity,p.issues.map(x=>x.kind)]),[
+    ['bounds',20,40,1,[]],['bounds',60,80,null,['quantity']],
+  ]);
+  assert.equal(result.positions[0].orderArea,0.0008);
+  assert.equal(result.positions[1].printArea,0.0048);
+  assert.equal(result.positions[1].quantitySource,null);
+  const missingCopy = snapshot(objects.slice(0,3),{path:file.path});
+  const [unresolved] = (await qualify(order([missingCopy]))).positions;
+  assert.equal(unresolved.quantity,null);
+  assert(unresolved.issues.some(x=>x.kind==='quantity'));
 });
 
 test('разные тиражи, неясный тираж блока и возможный контур остаются вопросами', async () => {

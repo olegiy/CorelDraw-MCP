@@ -6,6 +6,7 @@ const normalize = text => (text ?? '').normalize('NFC').toLowerCase().replaceAll
 const unique = values => [...new Set(values)];
 const quantityPattern = /(?<![\p{L}\d.,-])(\d{1,9})\s*(шт(?:ук(?:а|и)?)?|лист(?:а|ов)?|блок(?:а|ов)?)(?![\p{L}\d])/giu;
 const labeledQuantity = /^тираж\s*[:=]?\s*(\d{1,9})\.?$/u;
+const perDesignQuantity = /^кажд(?:ую|ый|ое|ого)\s+по\s+(\d{1,9})\s*шт(?:ук(?:а|и)?)?\.?$/u;
 const labeledCut = /^(?:резка\s*[:=]\s*)?контурная резка$/u;
 const namedFilm = new Map([
   ['matte vinyl','Матовая плёнка'], ['glossy vinyl','Глянцевая плёнка'], ['clear vinyl','Прозрачная плёнка'],
@@ -56,7 +57,7 @@ function materialValues(value) {
   const paper = clean.match(/(?<!\p{L})(фотобумага|бумага)(?:\s+(\d{2,3})\s*г(?:\/м[²2])?)?(?!\p{L})/u);
   if (paper) hits.push((paper[1] === 'бумага' ? 'Бумага' : 'Фотобумага') + (paper[2] ? ' ' + paper[2] + ' г/м²' : ''));
   if (!hits.length) {
-    if (/(?<!\p{L})(мат|матов\p{L}*)(?!\p{L})/u.test(clean)) hits.push('Матовая плёнка');
+    if (/(?<!\p{L})(мат|ма{2,}т+|матов\p{L}*)(?!\p{L})/u.test(clean)) hits.push('Матовая плёнка');
     if (/(?<!\p{L})(глянец|глянцев\p{L}*)(?!\p{L})/u.test(clean)) hits.push('Глянцевая плёнка');
   }
   return hits;
@@ -78,9 +79,9 @@ function mayBeCutContour(item) {
 function isNote(item) {
   if (item.type !== 'text' || item.text_truncated) return false;
   const text = normalize(item.text);
-  if (labeledQuantity.test(text) || labeledCut.test(text) || labeledFilm(text)) return true;
+  if (labeledQuantity.test(text) || perDesignQuantity.test(text) || labeledCut.test(text) || labeledFilm(text)) return true;
   if (jointPattern.test(text)) return true;
-  if (!quantityTokens(text).length && !knownMaterial.test(text) && !cutValues(text).length) return false;
+  if (!text.match(quantityPattern) && !knownMaterial.test(text) && !cutValues(text).length) return false;
   const left = text.replace(quantityPattern, '').replace(cutPattern, '')
     .replace(/(?<!\p{L})(тираж|по|наклейки|материал|пленка|мат)(?!\p{L})/gu, '')
     .replace(new RegExp(knownMaterial.source, 'gu'), '').replace(/\d{2,3}\s*г(?:\/м[²2])?/gu, '')
@@ -121,6 +122,57 @@ function fitsPage(bounds, page) {
   // Conservative evidence for ordinary small technological margins on all sides.
   return [bounds.x0, bounds.y0, page.width_mm - bounds.x1, page.height_mm - bounds.y1]
     .every(margin => margin >= -0.1 && margin <= 5);
+}
+
+function placedDesignBlocks(page, roots, evidence, marks, byRoot) {
+  const instructions = evidence.filter(({source,text}) =>
+    source.startsWith('Подпись ') && perDesignQuantity.test(normalize(text)));
+  if (!instructions.length || marks.length || roots.length < 2 ||
+    evidence.some(item => !instructions.includes(item) && quantityTokens(item.text).length)) return null;
+  const repeats = unique(instructions.map(({text}) => Number(normalize(text).match(perDesignQuantity)[1])));
+  if (repeats.length !== 1 || repeats[0] < 2) return null;
+
+  const series = new Map(), footprints = new Map(), review = new Set();
+  const round = value => Math.round(value * 10);
+  for (const root of roots) {
+    const b = root.bounds_mm, size = dimensions(b);
+    if (root.type !== 'group' || !size) return null;
+    const parts = byRoot.get(root.ref).slice(1).filter(item => item.visible && item.printable);
+    if (!parts.length || parts.some(item => !dimensions(item.bounds_mm) || item.text_truncated)) return null;
+    // Compare placement-independent object composition. A different label remains a separate series.
+    const footprint = [round(size.width),round(size.height)].join(':');
+    const key = JSON.stringify([footprint, parts.map(({type,bounds_mm:c,text,fill,stroke,closed}) =>
+      [type,round(c.x0-b.x0),round(c.y0-b.y0),round(c.x1-c.x0),round(c.y1-c.y0),
+        text ?? '',fill?.fill,stroke?.color?.model,stroke?.color?.name,closed])]);
+    if (parts.some(item => ['bitmap','clipframe','other'].includes(item.type))) review.add(footprint);
+    if (!series.has(footprint)) series.set(footprint,new Map());
+    const variants = series.get(footprint);
+    variants.set(key,(variants.get(key) ?? 0) + 1);
+    if (!footprints.has(footprint)) footprints.set(footprint,[]);
+    footprints.get(footprint).push(root);
+  }
+  const blocks = [];
+  for (const [footprint,group] of footprints) {
+    const bounds = coverage(group), size = dimensions(bounds);
+    const productSizes = group.map(item => dimensions(item.bounds_mm));
+    const productsArea = productSizes.reduce((sum,p) => sum + p.width * p.height,0);
+    // The groups must form a full grid without significant gaps or areas billed twice.
+    if (!regularGrid(group) || Math.abs(size.width * size.height - productsArea) > 0.1 * (size.width + size.height))
+      return null;
+    if (blocks.some(({ bounds: b }) => Math.min(b.x1,bounds.x1) - Math.max(b.x0,bounds.x0) > 0.1 &&
+      Math.min(b.y1,bounds.y1) - Math.max(b.y0,bounds.y0) > 0.1)) return null;
+    const preparedPage = footprints.size === 1 && fitsPage(bounds,page);
+    const countMismatch = [...series.get(footprint).values()].some(count => count !== repeats[0]);
+    const copyIssue = countMismatch ? 'Число размещённых повторов расходится с тиражом в подписи.' :
+      review.has(footprint) ? 'Сверьте содержимое растровых или вложенных элементов в повторённых группах.' : null;
+    blocks.push({ roots:group,marks:[],bounds,method:preparedPage ? 'page' : 'bounds',
+      size:preparedPage ? {width:page.width_mm,height:page.height_mm} : size,productSizes,
+      layout:{ preparedPage,regular:true,jointPrint:true },
+      placedRepeat:repeats[0], copyIssue,
+      reason:preparedPage ? 'Плотная раскладка совпадает с подготовленной страницей.' :
+        'Плотная раскладка сгруппированных изделий. Площадь определена по внешнему габариту.' });
+  }
+  return blocks;
 }
 
 function regions(page, roots, notes, marks) {
@@ -371,7 +423,6 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
       links.set(key,version.reason);
   const positions = [], usedAnswers = new Set(), inputs = new Map(), modelEvidence = new Map();
   for (const {fileIndex,file,page,all,top,notes,marks,roots,evidence,masters} of pageWork) {
-    const areas = regions(page,roots,notes,marks);
     const rootRefs = new Set(roots.map(item => item.ref));
     const noteRefs = new Set(notes.map(item => item.ref));
     const ancestors = new Map(), byRoot = new Map();
@@ -381,6 +432,7 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
       if (!byRoot.has(root)) byRoot.set(root,[]);
       byRoot.get(root).push(item);
     }
+    const areas = placedDesignBlocks(page,roots,evidence,marks,byRoot) ?? regions(page,roots,notes,marks);
     const service = [...byRoot].filter(([root]) => !rootRefs.has(root)).flatMap(([,items]) => items);
     for (const [areaIndex,area] of areas.entries()) {
       const positionId = pageKey(fileIndex,page.page_index) + ':' + (area.roots[0]?.ref ?? 'empty');
@@ -390,14 +442,15 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
       const applied = manual[0];
       if (applied) usedAnswers.add(applied);
       const block = area.method === 'page' || area.method === 'bounds';
-      const sources = areas.length === 1 ? evidence : area.roots
+      const sources = areas.length === 1 || area.placedRepeat ? evidence : area.roots
         .filter(x => x.name).map(x => ({text:x.name,source:'Имя объекта ' + x.ref}));
       const truncated = page.name_truncated || top.some(item => item.type === 'text' && item.text_truncated);
       const uncertainGeometry = (file.warnings ?? []).some(warning => !/^Проверьте габариты перед расчётом|^У печатаемых объектов без подтверждённых габаритов|^TraceDraw уменьшил разрешение/u.test(warning));
       const contourCandidates = [...masters,...service,...area.roots.flatMap(root => byRoot.get(root.ref))];
       const contourPossible = contourCandidates.some(mayBeCutContour);
       // A quantity repeated in the filename and notes is one value, not a sum.
-      const quantities = scalar(sources,text => quantityTokens(text).filter(v => !block || v.unit === 'block')
+      const quantities = scalar(sources,text => (perDesignQuantity.test(normalize(text)) ? [] : quantityTokens(text))
+        .filter(v => !block || v.unit === 'block')
         .filter(v => block || v.unit === 'piece').map(v => v.quantity));
       const materials = scalar(sources,materialValues);
       const cuts = scalar(sources,cutValues);
@@ -409,9 +462,10 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
       const quantityConflict = !block && unique([...quantities.candidates,...quantityHints]).length > 1;
       const materialConflict = unique([...materials.candidates,...materialHints]).length > 1;
       const quantityMentioned = [...evidence,...sources].some(({text}) =>
-        quantityTokens(text).length || labeledQuantity.test(normalize(text)));
-      const defaultQuantity = area.method && !truncated && !quantityMentioned ? 1 : null;
-      const quantity = applied?.quantity ?? (quantityConflict ? null : quantities.value ?? defaultQuantity);
+        normalize(text).match(quantityPattern) || labeledQuantity.test(normalize(text)));
+      const defaultQuantity = area.roots.length && !truncated && !quantityMentioned ? 1 : null;
+      const quantity = applied?.quantity ?? (quantityConflict ? null : quantities.value ??
+        (area.placedRepeat && !area.copyIssue ? 1 : defaultQuantity));
       const material = applied?.material ?? (materialConflict ? null : materials.value);
       const canInferNoCut = area.roots.length > 0 && !contourPossible && !uncertainGeometry && !truncated;
       const cut = applied?.cut ?? (cuts.value === 'yes' && canInferNoCut || cuts.value === 'no' && (contourPossible || cutHint)
@@ -421,9 +475,13 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
       const add = (kind,message) => issues.push({ kind,message });
       const version = links.get(pageKey(fileIndex,page.page_index));
       if (version) add('version',version);
-      if (!area.method) add('geometry',area.reason);
+      if (!area.method) add('geometry',file.backend !== 'vgcore' &&
+        area.roots.some(item => item.type === 'group' && !item.bounds_mm)
+        ? 'TraceDraw не измерил часть групп. Проверьте габариты через VGCore.' : area.reason);
       if (!quantity) add('quantity',quantityConflict || quantities.candidates.length > 1 ? 'Найдены разные тиражи · ' + unique([...quantities.candidates,...quantityHints]).join(', ') :
-        block ? 'Сколько целых листов или блоков печатать?' : 'Какой общий тираж этой позиции в штуках?');
+        area.copyIssue ?? (evidence.some(({text}) => perDesignQuantity.test(normalize(text))) ?
+          'Указан тираж каждой серии. Сверьте число серий и экземпляров в раскладке.' :
+          block ? 'Сколько целых листов или блоков печатать?' : 'Какой общий тираж этой позиции в штуках?'));
       if (!material) add('material',materialConflict ? 'Источники указывают разные материалы · ' + unique([...materials.candidates,...materialHints]).join(', ') :
         'На каком материале печатать эту позицию?');
       if (!cut) add('cut',cuts.candidates.length > 1 ? 'Найдены противоречивые указания о резке.' :
@@ -487,7 +545,9 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
       const position = { binding,fileName:label(file.path),pageName:page.name ?? null,method:area.method,
         reason:area.reason, excludedMethods: ['page','bounds','single','independent'].filter(key => area.method && key !== area.method),
         widthMm,heightMm,quantity,material,cut,quantityUnit:block ? 'block':'piece',quantitySource:applied?.quantity
-          ? confirmedSource : quantities.source ?? (defaultQuantity ? 'По умолчанию, тираж в снимке не указан.' : null),
+          ? confirmedSource : quantities.source ?? (area.placedRepeat && !area.copyIssue ? 'Подпись о тираже каждой серии · ' +
+            area.placedRepeat + ' шт. уже в раскладке, печатать блок один раз.' :
+            defaultQuantity ? 'По умолчанию, тираж в снимке не указан.' : null),
         materialSource:applied?.material ? confirmedSource : materials.source,
         cutSource:applied?.cut ? confirmedSource : cut
           ? cuts.source ?? 'По умолчанию, контур резки в снимке не найден.' : null,isSticker,
@@ -515,6 +575,6 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
     await collectSuggestions(positions,provider);
   }
   const questions = positions.reduce((sum,p) => sum + p.issues.length,0);
-  return { orderId,revision,rulesVersion:'1.2',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,modelStatus,
+  return { orderId,revision,rulesVersion:'1.4',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,modelStatus,
     versionAnswers:checkedVersions.data };
 }
