@@ -10,7 +10,8 @@ using System.Threading.Tasks;
 namespace PrintHub;
 
 public sealed record PositionBinding(string OrderId, int Revision, int FileIndex, string Sha256, int PageIndex, string PositionId);
-public sealed record PositionAnswer(PositionBinding Binding, int? Quantity, string? Material, string? Cut, string Note, string? Origin = null);
+public sealed record PositionAnswer(PositionBinding Binding, int? Quantity, string? Material, string? Cut, string Note,
+    string? Origin = null, string? GeometryRef = null);
 public sealed record VersionAnswer(PositionBinding Source, PositionBinding Print, string? Note);
 public sealed record DecisionIssue(string Kind, string Message);
 public sealed record DecisionRule(int Number, string Status, string Reason);
@@ -59,8 +60,9 @@ internal sealed class OrderQualifier(OrderStore store)
             if (order.Decision is null || !order.Decision.Positions.Any(position => position.Binding == binding) ||
                 binding.Revision != order.Revision || replacement is not null && replacement.Binding != binding)
                 throw new BridgeFailure("STALE_ANSWER", "Уточнение относится к другому снимку или позиции.");
+            var previous = answers.FirstOrDefault(answer => answer.Binding == binding);
             answers.RemoveAll(answer => answer.Binding == binding);
-            if (replacement is not null) answers.Add(replacement);
+            if (replacement is not null) answers.Add(replacement with { GeometryRef = previous?.GeometryRef });
         }
         var versionAnswers = (order.Decision?.VersionAnswers ?? []).ToList();
         if (versionAnswer is not null)

@@ -1,4 +1,4 @@
-"""Подсказки Print Hub по обезличенным данным, без доступа к инструментам CorelDRAW."""
+"""Подсказки Print Hub по геометрии и обезличенным техпометкам."""
 
 import asyncio
 import json
@@ -23,6 +23,7 @@ async def suggest(positions):
         "quantity": {"type": "integer", "minimum": 1, "maximum": 999999999},
         "material": {"type": "string", "maxLength": 120},
         "cut": {"enum": ["yes", "no"]},
+        "geometryRef": {"type": "string", "pattern": "^[1-9][0-9]{0,2}$"},
     }
     tool = ToolDefinition(name="print_hub_suggestions", description="Сопоставить техпометки с вопросами.",
         input_schema={"type": "object", "required": ["suggestions"], "additionalProperties": False,
@@ -31,10 +32,13 @@ async def suggest(positions):
                                     "required": ["positionId"], "additionalProperties": False}}}})
     try:
         result = await provider.complete([
-            {"role": "system", "content": "Ты сверяешь открытые поля заказа печати. Для каждой позиции "
-             "проверь кандидатов в hints и заполни только поля из questions, если значение однозначно. "
-             "Бери значение дословно из его списка кандидатов. При отсутствии подсказки или конфликте "
-             "пропусти поле. Не угадывай значения по габаритам и не считай цену. Верни результат только "
+            {"role": "system", "content": "Ты проверяешь обезличенный JSON заказа печати. objects перечисляет "
+             "типы печатных элементов, их родителя и относительные габариты [x, y, ширина, высота] в мм. "
+             "Для вопроса geometry укажи geometryRef с ID внешней залитой прямоугольной рамки верхнего "
+             "уровня, если она одна и её габарит охватывает все остальные элементы. При неполном списке "
+             "или неясных границах пропусти это поле. Остальные поля заполняй только по однозначным "
+             "кандидатам из hints: используй значение дословно, при конфликте пропусти поле. "
+             "Не угадывай материал или тираж по размерам, не считай стоимость. Верни результат только "
              "одним вызовом print_hub_suggestions. Если данных нет, верни пустой список."},
             {"role": "user", "content": json.dumps(positions, ensure_ascii=False)},
         ], [tool])

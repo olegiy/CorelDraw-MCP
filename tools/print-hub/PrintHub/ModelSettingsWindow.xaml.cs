@@ -40,7 +40,7 @@ public partial class ModelSettingsWindow : Window
         var closed = lifetime.Token;
         saving = action == "save";
         Fields.IsEnabled = false;
-        Status.Text = action switch { "test" => "Проверка API на синтетическом PNG…",
+        Status.Text = action switch { "test" => "Проверка вызова инструмента через API…",
             "save" => "Сохранение профиля…", _ => "Чтение профиля…" };
         try
         {
@@ -59,7 +59,7 @@ public partial class ModelSettingsWindow : Window
             }
             if (action == "test")
             {
-                Status.Text = "API отвечает. Модель распознала PNG и вернула корректный вызов инструмента.";
+                Status.Text = "API отвечает. Модель вернула корректный вызов инструмента.";
                 return;
             }
             var value = reply.GetProperty("profile");

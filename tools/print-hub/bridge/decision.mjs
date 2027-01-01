@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { estimate } from '../../../.agents/skills/coreldraw-order-estimate/scripts/estimate.mjs';
-import { collectSuggestions, confirmedAnswers } from './provider.mjs';
+import { collectSuggestions, confirmedAnswers, geometryContext } from './provider.mjs';
 
 const normalize = text => (text ?? '').normalize('NFC').toLowerCase().replaceAll('ё', 'е').trim();
 const unique = values => [...new Set(values)];
@@ -32,7 +32,9 @@ const answerFields = {
 };
 export const answerSchema = z.strictObject({
   binding: bindingSchema, ...answerFields, note: z.string().trim().min(1).max(500), origin:z.literal('model').optional(),
-}).refine(value => value.quantity !== undefined || value.material !== undefined || value.cut !== undefined);
+  geometryRef:z.string().regex(/^(?:td|vg):[1-9]\d*$/u).optional(),
+}).refine(value => value.quantity !== undefined || value.material !== undefined || value.cut !== undefined ||
+  value.geometryRef !== undefined);
 export const versionAnswerSchema = z.strictObject({
   source:bindingSchema, print:bindingSchema, note:z.string().trim().min(1).max(500),
 });
@@ -122,6 +124,22 @@ function fitsPage(bounds, page) {
   // Conservative evidence for ordinary small technological margins on all sides.
   return [bounds.x0, bounds.y0, page.width_mm - bounds.x1, page.height_mm - bounds.y1]
     .every(margin => margin >= -0.1 && margin <= 5);
+}
+
+function outerRectangle(roots) {
+  const box = roots.length >= 2 && coverage(roots);
+  if (!box) return;
+  const candidates = roots.filter(item => {
+    if (item.type !== 'rect' || !item.fill?.fill || item.fill.fill === 'none' || mayBeCutContour(item))
+      return false;
+    // TraceDraw supplies the transform. Rotated or skewed frames cannot be confirmed by their AABB.
+    if (item.transform && (Math.abs(item.transform[1]) > 1e-8 || Math.abs(item.transform[2]) > 1e-8))
+      return false;
+    const b = item.bounds_mm;
+    return b.x0 <= box.x0 + 0.1 && b.y0 <= box.y0 + 0.1 &&
+      b.x1 >= box.x1 - 0.1 && b.y1 >= box.y1 - 0.1;
+  });
+  if (candidates.length === 1) return candidates[0];
 }
 
 function placedDesignBlocks(page, roots, evidence, marks, byRoot) {
@@ -434,19 +452,29 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
     }
     const areas = placedDesignBlocks(page,roots,evidence,marks,byRoot) ?? regions(page,roots,notes,marks);
     const service = [...byRoot].filter(([root]) => !rootRefs.has(root)).flatMap(([,items]) => items);
-    for (const [areaIndex,area] of areas.entries()) {
+    for (const [areaIndex,initialArea] of areas.entries()) {
+      let area = initialArea;
       const positionId = pageKey(fileIndex,page.page_index) + ':' + (area.roots[0]?.ref ?? 'empty');
       const binding = { orderId,revision,fileIndex,sha256:file.source_sha256,pageIndex:page.page_index,positionId };
       const manual = savedAnswers.filter(x => sameBinding(binding,x.binding));
       if (manual.length > 1) throw Error('Для позиции передано несколько записей уточнения.');
       const applied = manual[0];
       if (applied) usedAnswers.add(applied);
+      const version = links.get(pageKey(fileIndex,page.page_index));
+      const truncated = page.name_truncated || top.some(item => item.type === 'text' && item.text_truncated);
+      const uncertainGeometry = (file.warnings ?? []).some(warning => !/^Проверьте габариты перед расчётом|^У печатаемых объектов без подтверждённых габаритов|^TraceDraw уменьшил разрешение/u.test(warning));
+      const frame = !area.method && !marks.length && !uncertainGeometry && !truncated && !version
+        ? outerRectangle(area.roots) : undefined;
+      if (applied?.geometryRef) {
+        if (applied.geometryRef !== frame?.ref) throw Error('Предложенная граница больше не подтверждается снимком.');
+        area = {...area,method:'single',size:dimensions(frame.bounds_mm),
+          reason:'Модель указала внешнюю залитую рамку. Её габарит охватывает все печатные элементы снимка.'};
+      }
       const block = area.method === 'page' || area.method === 'bounds';
       const sources = areas.length === 1 || area.placedRepeat ? evidence : area.roots
         .filter(x => x.name).map(x => ({text:x.name,source:'Имя объекта ' + x.ref}));
-      const truncated = page.name_truncated || top.some(item => item.type === 'text' && item.text_truncated);
-      const uncertainGeometry = (file.warnings ?? []).some(warning => !/^Проверьте габариты перед расчётом|^У печатаемых объектов без подтверждённых габаритов|^TraceDraw уменьшил разрешение/u.test(warning));
-      const contourCandidates = [...masters,...service,...area.roots.flatMap(root => byRoot.get(root.ref))];
+      const artwork = area.roots.flatMap(root => byRoot.get(root.ref));
+      const contourCandidates = [...masters,...service,...artwork];
       const contourPossible = contourCandidates.some(mayBeCutContour);
       // A quantity repeated in the filename and notes is one value, not a sum.
       const quantities = scalar(sources,text => (perDesignQuantity.test(normalize(text)) ? [] : quantityTokens(text))
@@ -473,7 +501,6 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
           !sources.some(({text}) => labeledCut.test(normalize(text))) ? 'no' : null);
       const issues = [];
       const add = (kind,message) => issues.push({ kind,message });
-      const version = links.get(pageKey(fileIndex,page.page_index));
       if (version) add('version',version);
       if (!area.method) add('geometry',file.backend !== 'vgcore' &&
         area.roots.some(item => item.type === 'group' && !item.bounds_mm)
@@ -491,9 +518,9 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
       if (uncertainGeometry) add('snapshot','Проверьте предупреждения TraceDraw перед использованием снимка.');
       if (truncated)
         add('snapshot','Часть имён или надписей обрезана. Сверьте полное содержание перед использованием тиража.');
-      if (automatic && area.method && !uncertainGeometry && !truncated && !applied && !version) {
+      if (automatic && !uncertainGeometry && !truncated && !applied && !version && issues.length) {
         const hints = {};
-        if (!quantity && !quantityConflict && !block && !quantities.candidates.length && quantityHints.length)
+        if (area.method && !quantity && !quantityConflict && !block && !quantities.candidates.length && quantityHints.length)
           hints.quantity = quantityHints;
         if (!material && !materialConflict && materialHints.length)
           hints.material = materialHints;
@@ -501,7 +528,9 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
           cutContourPattern.test(normalize(item.stroke?.color?.name)));
         if (!cut && !cuts.candidates.length && closedNamedContour && cutHint)
           hints.cut = ['yes'];
-        if (Object.keys(hints).length) modelEvidence.set(positionId,hints);
+        const context = geometryContext(artwork,frame?.ref);
+        if (Object.keys(hints).length || issues.some(issue => issue.kind === 'geometry') && context.objects.length)
+          modelEvidence.set(positionId,{hints,context});
       }
       const isSticker = /(?<!\p{L})(наклейк\p{L}*|стикер\p{L}*)(?!\p{L})/u.test(normalize(sources.map(x => x.text).join(' ')));
       const own = new Set(area.roots.map(x => x.ref));
@@ -575,6 +604,6 @@ export async function qualify(snapshot, answers = [], provider, automatic = fals
     await collectSuggestions(positions,provider);
   }
   const questions = positions.reduce((sum,p) => sum + p.issues.length,0);
-  return { orderId,revision,rulesVersion:'1.4',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,modelStatus,
+  return { orderId,revision,rulesVersion:'1.5',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,modelStatus,
     versionAnswers:checkedVersions.data };
 }

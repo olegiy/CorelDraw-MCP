@@ -1,12 +1,16 @@
 import { execFile } from 'node:child_process';
 import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 import { digest } from '../../../.agents/skills/coreldraw-order-estimate/scripts/export.mjs';
 import { verifiedTraceDrawCli } from '../../../dist/cdr-analysis.js';
 import { projectCdr } from '../../../dist/cdr-view.js';
+import { measurement } from '../../../.agents/skills/coreldraw-order-estimate/scripts/measurement-format.mjs';
+import { currencySymbol } from '../../../.agents/skills/coreldraw-order-estimate/scripts/currency.mjs';
 
 const run = promisify(execFile);
 const unzip = promisify(gunzip);
@@ -14,6 +18,9 @@ const modelLimit = 256 * 1024 * 1024;
 const pngLimit = 4 * 1024 * 1024;
 const pngSignature = '89504e470d0a1a0a';
 const numbered = index => 'td:' + index;
+const captionScript = fileURLToPath(new URL('./preview-caption.ps1',import.meta.url));
+
+function isVgCore(row) { return row.refs.length > 0 && row.refs.every(ref => /^vg:[1-9]\d*$/u.test(ref)); }
 
 function objectIndex(document) {
   const roots = new Map();
@@ -63,20 +70,25 @@ export function createPositionCropper(document) {
     const page = document.pages[row.page-1];
     if (!page || !Array.isArray(row.refs) || !row.refs.length || new Set(row.refs).size !== row.refs.length)
       throw Error('Для превью нужны уникальные ссылки на объекты позиции.');
+    const vgcore = isVgCore(row);
     const layers = new Map();
-    for (const ref of row.refs) {
+    for (const ref of vgcore ? [] : row.refs) {
       const match = index.get(ref);
       if (!match || match.page !== row.page || !match.layer.visible || !match.object.visible)
         throw Error('Ссылки позиции не соответствуют видимым объектам этой страницы.');
       if (!layers.has(match.layer)) layers.set(match.layer,new Set());
       layers.get(match.layer).add(match.object);
     }
-    const selected = page.layers.filter(layer=>layers.has(layer)).map(layer=>({
+    const selected = vgcore ? page.layers.filter(layer=>layer.visible && layer.printable) :
+      page.layers.filter(layer=>layers.has(layer)).map(layer=>({
       ...layer, printable:true, shapes:layer.shapes.filter(object=>layers.get(layer).has(object)),
     }));
     const scene = { ...document, master:[], master_guides:[], pages:[{...page,layers:selected}] };
     const wholePage = row.layout?.preparedPage === true || row.method === 'page';
-    const bounds = wholePage ? {x0:0,y0:0,x1:page.size.width,y1:page.size.height} : measuredBounds(scene,row.refs.length);
+    const pageBounds = {x0:0,y0:0,x1:page.size.width,y1:page.size.height};
+    if (vgcore && !row.bounds_mm)
+      throw Error('Для PNG по снимку VGCore пересчитайте сохранённый заказ, чтобы получить координаты позиции.');
+    const bounds = wholePage ? pageBounds : vgcore ? row.bounds_mm : measuredBounds(scene,row.refs.length);
     const {x0,y0,x1,y1} = bounds;
     const width=x1-x0, height=y1-y0;
     if (![x0,y0,width,height,row.width,row.height].every(Number.isFinite) || width<=0 || height<=0 ||
@@ -84,7 +96,7 @@ export function createPositionCropper(document) {
       throw Error('Габариты превью расходятся с расчётом. Повторите анализ позиции.');
     // Use a small border around a crop to preserve antialiasing and edge strokes.
     // A prepared sheet uses its actual page frame, including the layout fields.
-    const margin = wholePage ? 0 : Math.max(0.1,Math.max(width,height)*0.02);
+    const margin = wholePage || vgcore ? 0 : Math.max(0.1,Math.max(width,height)*0.02);
     const scale = 132 / (Math.max(width,height)+2*margin);
     scene.pages[0] = { ...scene.pages[0],
       size:{width:(width+2*margin)*scale,height:(height+2*margin)*scale},
@@ -120,7 +132,7 @@ export async function renderFilePreviews(file) {
   const image = join(directory,'position.png');
   try {
     if ((await stat(file.source.path)).size > modelLimit) throw Error('CDR превышает лимит TraceDraw.');
-    await copyFile(file.source.path,input);
+    await copyFile(file.source.path,input,constants.COPYFILE_EXCL);
     if (await digest(input) !== file.source.sha256)
       throw Error('Исходник изменился после анализа. Превью не построено.');
     await convert(cli,directory,'input.cdr','model.tdraw');
@@ -128,8 +140,8 @@ export async function renderFilePreviews(file) {
     const packed = await readFile(model);
     const json = packed[0]===31 && packed[1]===139 ? await unzip(packed,{maxOutputLength:modelLimit}) : packed;
     const crop = createPositionCropper(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(json)));
-    const previews = [];
-    for (const row of file.items) {
+    const captions = [];
+    for (const [i,row] of file.items.entries()) {
       try {
         await writeFile(scene,JSON.stringify(crop(row)));
         await rm(image,{force:true});
@@ -140,12 +152,33 @@ export async function renderFilePreviews(file) {
           throw Error('TraceDraw не создал корректный PNG.');
         const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
         if (!width || !height || width>1024 || height>1024) throw Error('Размер PNG вне ожидаемого диапазона.');
-        previews.push({bytes,width,height});
+        const source = `preview-${i}.png`, output = `report-${i}.png`;
+        await copyFile(image,join(directory,source),constants.COPYFILE_EXCL);
+        const amount = row.price == null ? 'не определена' :
+          row.price.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}) +
+            ' ' + currencySymbol(file.units.currency);
+        captions.push({source,output,lines:[
+          'Размеры · '+measurement(row.width)+' × '+measurement(row.height)+' мм',
+          'Площадь · '+measurement(row.area)+' м²', 'Стоимость · '+amount,
+        ]});
       } catch (error) {
         throw Error(file.source.original_name + ', страница ' + row.page + ', позиция ' + row.id + ' — ' + error.message);
       }
     }
-    return previews;
+    const manifest = join(directory,'captions.json');
+    await writeFile(manifest,JSON.stringify({rows:captions}),{flag:'wx'});
+    try {
+      await run('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',captionScript,manifest],
+        {cwd:directory,windowsHide:true,shell:false,timeout:120000,maxBuffer:256*1024});
+    } catch {
+      throw Error('Не удалось добавить размеры, площадь и стоимость на PNG.');
+    }
+    return await Promise.all(captions.map(async ({output}) => {
+      const path = join(directory,output);
+      if ((await stat(path)).size > pngLimit) throw Error('PNG с параметрами превышает допустимый размер.');
+      const bytes = await readFile(path);
+      return {bytes,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)};
+    }));
   } finally {
     await rm(directory,{recursive:true,force:true});
   }

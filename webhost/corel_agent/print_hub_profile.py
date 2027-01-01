@@ -10,12 +10,12 @@ from urllib.parse import urlsplit
 from pydantic import SecretStr, ValidationError
 
 from .contracts import AgentError, ProfileSnapshot, new_id
-from .provider_probe import check
+from .provider_probe import check_tools
 from .settings import Settings, local_endpoint
 from .streaming import strict_json
 
 
-async def handle(settings, command, probe=check):
+async def handle(settings, command, probe=check_tools):
     profiles = await settings.list_profiles()
     existing = profiles[0] if profiles else None
     action = command["action"]

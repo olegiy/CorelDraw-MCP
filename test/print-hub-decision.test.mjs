@@ -192,12 +192,14 @@ test('предложение провайдера сохраняется для 
   await assert.rejects(qualify(draft, [], async () => [{positionId:'неизвестный',quantity:1}]),/привяз/i);
 });
 
-test('автоматический разбор отправляет только техпометки и применяет сверенные значения', async () => {
+test('автоматический разбор отправляет габариты и нормализованные техпометки', async () => {
   const draft = order([snapshot([shape(1,box(3,5,50,45)), note(2,'Тираж: 125'),
     note(3,'Материал: matte vinyl')], {path:'C:\\Клиент\\Личный заказ.cdr'})]);
   const result = await qualify(draft, [], async positions => {
     assert.deepEqual(positions,[{positionId:'1',method:'single',widthMm:47,heightMm:40,quantityUnit:'piece',
-      questions:['quantity','material'],hints:{quantity:[125],material:['Матовая плёнка']}}]);
+      questions:['quantity','material'],hints:{quantity:[125],material:['Матовая плёнка']},omittedObjects:0,
+      objects:[{id:'1',parent:null,type:'rect',boundsMm:[0,0,47,40],
+        filled:false,closed:false,outline:false,spotOutline:false}]}]);
     return [{positionId:'1',quantity:125,material:'Матовая плёнка',cut:'yes'}];
   }, true);
   assert.equal(result.modelStatus,'applied');
@@ -205,6 +207,34 @@ test('автоматический разбор отправляет тольк�
   assert.equal(result.positions[0].cut,'no');
   assert.equal(result.answers[0].origin,'model');
   assert.equal(result.positions[0].quantity,125);
+});
+
+test('модель получает обезличенную иерархию и выбирает подтверждённую рамку', async () => {
+  const width = 65.0125;
+  const outer = shape(1,box(10,10,10+width,60),{fill:{fill:'solid'},name:'Имя клиента'});
+  const group = shape(2,box(14,15,32,28),{type:'group'});
+  const child = shape(3,box(15,16,30,27),{parent:'td:2',type:'text',text:'Телефон заказчика'});
+  const draft = order([snapshot([outer,group,child],{path:'C:\\Клиент\\Личный заказ матовая.cdr'})]);
+  const suggest = async ([item]) => {
+    assert.deepEqual(item.questions,['geometry']);
+    assert.deepEqual(item.objects.map(({id,parent,type,boundsMm})=>[id,parent,type,boundsMm]),[
+      ['1',null,'rect',[0,0,65,50]], ['2',null,'group',[4,5,18,13]], ['3','2','text',[5,6,15,11]],
+    ]);
+    assert.doesNotMatch(JSON.stringify(item),/Имя клиента|Телефон|Личный заказ|td:|image|price|a{64}/u);
+    return [{positionId:item.positionId,geometryRef:'1'}];
+  };
+  const resolved = await qualify(draft, [], suggest, true);
+  assert.equal(resolved.modelStatus,'applied');
+  assert.equal(resolved.questions,0);
+  assert.equal(resolved.positions[0].method,'single');
+  assert.equal(resolved.positions[0].widthMm,(10+width)-10);
+  assert.equal(resolved.answers[0].geometryRef,'td:1');
+  assert.equal((await qualify(draft,resolved.answers)).questions,0);
+  const wrong = await qualify(draft, [], () => [{positionId:'1',geometryRef:'2'}], true);
+  assert.equal(wrong.questions,1);
+  const ambiguous = order([snapshot([outer,group,child,{...outer,ref:'td:4'}])]);
+  const disputed = await qualify(ambiguous, [], () => [{positionId:'1',geometryRef:'1'}], true);
+  assert.equal(disputed.positions[0].method,null);
 });
 
 test('при конфликте, выдуманном ответе и сбое модели поля остаются открытыми', async () => {

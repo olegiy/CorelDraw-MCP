@@ -54,6 +54,21 @@ export function calculatePrice(decision, snapshots, priceList, approved, generat
     if (!p.method || !p.widthMm || !p.heightMm) continue;
     const block = p.method === 'page' || p.method === 'bounds';
     const refs = p.roles.filter(role => role.role === 'product').map(role => role.ref);
+    const snapshotRefs = [...refs,...(block ? p.roles.filter(role=>role.role === 'mark' &&
+      source.items.some(item=>item.ref === role.ref && item.page_index === b.pageIndex && item.parent === null))
+      .map(role=>role.ref) : [])];
+    let bounds_mm;
+    if (source.backend === 'vgcore' && snapshotRefs.length) {
+      const page = source.pages.find(page => page.page_index === b.pageIndex);
+      const bounds = snapshotRefs.map(ref => source.items.find(item => item.ref === ref && item.page_index === b.pageIndex)?.bounds_mm);
+      if (p.method === 'page') {
+        bounds_mm = {x0:0,y0:0,x1:page.width_mm,y1:page.height_mm};
+      } else if (bounds.every(Boolean)) {
+        bounds_mm = bounds.reduce((a,b) => ({
+          x0:Math.min(a.x0,b.x0),y0:Math.min(a.y0,b.y0),x1:Math.max(a.x1,b.x1),y1:Math.max(a.y1,b.y1),
+        }));
+      }
+    }
     const products = block ? refs.map(ref => {
       const item = source.items.find(item => item.ref === ref && item.page_index === b.pageIndex);
       if (!item?.bounds_mm) throw Error('Габариты изделий блока отсутствуют в снимке.');
@@ -64,9 +79,7 @@ export function calculatePrice(decision, snapshots, priceList, approved, generat
     const row = { id:b.positionId, page:b.pageIndex, kind:block ? 'блок' : p.isSticker && p.cut === 'yes' ? 'наклейка' : 'изделие',
       width:p.widthMm,height:p.heightMm,quantity:p.quantity,material:p.material,cut:cut(p.cut),method:p.method,
       evidence:p.reason,rules:p.rules.map(rule=>rule.number),
-      refs:[...refs,...(block ? p.roles.filter(role=>role.role === 'mark' &&
-        source.items.some(item=>item.ref === role.ref && item.page_index === b.pageIndex && item.parent === null))
-        .map(role=>role.ref) : [])],
+      refs:snapshotRefs,...(bounds_mm && {bounds_mm}),
       quantity_source:p.quantitySource,review:p.issues.length ? p.issues.map(i=>i.message).join(' ').slice(0,2000) : null,
       ...(block && { layout:{preparedPage:p.method==='page',jointPrint:true},products }) };
     if (p.material && p.cut && !rates.has(keyFor(row))) issues.push(tag+' — отсутствует ставка для '+p.material+' ('+row.cut+').');

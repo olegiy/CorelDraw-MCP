@@ -7,7 +7,8 @@ const format = (n, digits) => n.toLocaleString('ru-RU', {
 });
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const link = (path, label) => `<a href="${esc(path.split('/').map(encodeURIComponent).join('/'))}">${esc(label)}</a>`;
+const href = path => esc(path.split('/').map(encodeURIComponent).join('/'));
+const link = (path, label) => `<a href="${href(path)}">${esc(label)}</a>`;
 const tag = status => `<span class="tag ${status === 'Рассчитано' ? 'ok' : status === 'Проверить' ? 'check' : 'hold'}">${status}</span>`;
 const area = n => `${measurement(n)} м²`;
 const money = (n,currency) => n == null ? 'Не определена' : format(n, 2) + ' ' + currencySymbol(currency);
@@ -16,7 +17,7 @@ const list = rows => `<ul>${rows.map(s => `<li>${esc(s)}</li>`).join('')}</ul>`;
 function shell(title, navigation, body) {
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';img-src 'self' file:;base-uri 'none'">
   <title>${esc(title)}</title><style>
   *{box-sizing:border-box}body{margin:0;background:#f2f5f4;color:#15323a;font:16px/1.5 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
   main{max-width:1130px;margin:auto;padding:28px 24px 60px}nav,header,.line,.actions,.stats{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
@@ -36,6 +37,7 @@ function shell(title, navigation, body) {
   .review{border-left:4px solid #ce8b24;padding:10px 16px;background:#fffaed;margin-top:16px;font-size:14px}
   .review ul{margin:5px 0}ul,ol{padding-left:22px}p,li{overflow-wrap:anywhere}
   .diagram{display:flex;gap:22px;align-items:center;flex-wrap:wrap;margin:15px 0}svg{width:265px;height:144px;background:#f5f9f8;border-radius:6px}
+  .preview{max-width:180px;max-height:160px;vertical-align:middle;border:1px solid #dae4e3;border-radius:4px}
   @media(max-width:640px){main{padding:16px 10px}article,.stats{padding:15px}th,td{padding:8px 6px}.stats{gap:12px 24px}.stats strong{font-size:19px}}
   @media print{body{background:white}main{padding:0}nav,.actions{display:none}article,tr{break-inside:avoid}.stats,.stats strong,.stats small{background:white!important;color:#15323a!important}.scroll{overflow:visible}table{font-size:10px}th,td{padding:5px}}
   </style></head><body><main><nav><b>Расчёт печати</b><div class="actions">${navigation}</div></nav>
@@ -80,12 +82,18 @@ function diagram(f, page) {
 }
 
 function section(f) {
+  const withPreviews = f.items.some(row => row.preview_png);
   return `<article><div class="line"><h2>${link(f.copy.cdr,f.source.original_name)}</h2>${tag(f.status)}</div>
   <p class="muted">${f.pages.map(p=>`Стр. ${p.page_index} — ${measurement(p.width_mm)} × ${measurement(p.height_mm)} мм`).join(' / ')}</p>
   <div class="actions">${link(f.copy.cdr,'Копия CDR')}${link(f.copy.json,'JSON файла')}</div>
-  ${table(['№','Позиция','Материал','Резка','#Размер, мм','#Тираж','#Площадь, м²','Статус'],f.items.map((r,i)=>
+  ${table(['№','Позиция','Материал','Резка','#Размер, мм','#Тираж','#Площадь, м²','#Стоимость','Статус',
+    ...(withPreviews ? ['Превью'] : [])],f.items.map((r,i)=>
     [i+1,esc(r.method),esc(r.material??'Уточнить'),r.cut??'Уточнить',
-     measurement(r.width)+' × '+measurement(r.height),r.quantity??`${r.placed}*`,measurement(r.area),tag(r.status)]))}
+     measurement(r.width)+' × '+measurement(r.height),r.quantity??`${r.placed}*`,measurement(r.area),
+     esc(money(r.price,f.units.currency)),tag(r.status),
+     ...(withPreviews ? [r.preview_png ?
+       `<a href="${href(r.preview_png)}"><img class="preview" src="${href(r.preview_png)}" alt="Превью позиции ${i+1}"></a>` :
+       '—'] : [])]))}
   <div class="line"><small>${f.items.some(r=>r.quantity===null)?'* По размещению в файле. Тираж не подтверждён.':''}</small>
   <b>${f.items.some(r=>r.quantity===null)?'Оценка по файлу':'По файлу за весь тираж'} — ${area(f.totals.preliminary_area)}</b></div>
   ${f.items.filter(r=>r.products_area!=null).map(r=>`<p>Площадь изделий / площадь печати — ${area(r.products_area)} / ${area(r.print_area)}</p>`).join('')}

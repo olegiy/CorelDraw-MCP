@@ -44,6 +44,23 @@ async def check(profile, secret):
         await provider.aclose()
 
 
+async def check_tools(profile, secret):
+    provider = Provider(profile, secret)
+    tool = ToolDefinition(name="print_hub_probe", description="Проверка вызова инструмента.",
+        input_schema={"type": "object", "required": ["ok"], "additionalProperties": False,
+                      "properties": {"ok": {"type": "boolean", "const": True}}})
+    try:
+        completion = await provider.complete([{"role": "user", "content":
+            "Вызови инструмент print_hub_probe один раз с аргументом ok=true."}], [tool])
+        if (len(completion.tool_calls) != 1
+                or completion.tool_calls[0].name != tool.name
+                or completion.tool_calls[0].arguments != {"ok": True}):
+            raise AgentError("MODEL_CAPABILITIES_REQUIRED",
+                             "Модель должна вернуть корректный вызов инструмента.", 502)
+    finally:
+        await provider.aclose()
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     usage = ("Команда проверки: python -m corel_agent.provider_probe API_URL МОДЕЛЬ "

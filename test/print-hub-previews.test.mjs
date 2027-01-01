@@ -54,6 +54,16 @@ test('общий габарит блока включает выделенные
   assert.equal(result.pages[0].layers[1].printable,true);
 });
 
+test('превью VGCore использует координаты позиции за страницей',()=>{
+  const row = {page:1,method:'bounds',width:375,height:500,refs:['vg:42'],
+    bounds_mm:{x0:860,y0:230,x1:1235,y1:730}};
+  const scene = cropPosition(fixture(),row).pages[0];
+  const [a,,,d,x,y] = scene.layers[0].shapes[1].transform;
+  assert(Math.abs(860*a+x)<1e-8 && Math.abs(1235*a+x-scene.size.width)<1e-8);
+  assert(Math.abs(230*d+y)<1e-8 && Math.abs(730*d+y-scene.size.height)<1e-8);
+  assert.throws(()=>cropPosition(fixture(),{...row,bounds_mm:undefined}),/пересчитайте/i);
+});
+
 function unzip(book) {
   const entries = new Map();
   const end = book.lastIndexOf(Buffer.from([0x50,0x4b,0x05,0x06]));
@@ -104,6 +114,10 @@ test('реальный CDR даёт отдельные PNG, те же байты
     const images=detailed.items.map(row=>readFileSync(join(folder,row.preview_png)));
     assert.equal(images.length,2);
     assert.notDeepEqual(images[0],images[1]);
+    assert(images.every(image=>image.readUInt32BE(16)>=360 && image.readUInt32BE(20)>91));
+    const html = readFileSync(join(folder,'Расчёт.html'),'utf8');
+    assert.equal((html.match(/<img class="preview"/g) ?? []).length,2);
+    assert.match(html,/2,40 ₽/u);
     assert.equal(await digest(join(folder,detailed.copy.cdr)),hash);
     assert.equal(await digest(cdr),hash);
     const zip=unzip(readFileSync(join(dest,'Сводный расчёт.xlsx')));
