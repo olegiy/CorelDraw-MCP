@@ -191,6 +191,35 @@ test('предложение провайдера сохраняется для 
   await assert.rejects(qualify(draft, [], async () => [{positionId:'неизвестный',quantity:1}]),/привяз/i);
 });
 
+test('автоматический разбор отправляет только техпометки и применяет сверенные значения', async () => {
+  const draft = order([snapshot([shape(1,box(3,5,50,45)), note(2,'Тираж: 125'),
+    note(3,'Материал: matte vinyl')], {path:'C:\\Клиент\\Личный заказ.cdr'})]);
+  const result = await qualify(draft, [], async positions => {
+    assert.deepEqual(positions,[{positionId:'1',method:'single',widthMm:47,heightMm:40,quantityUnit:'piece',
+      questions:['quantity','material'],hints:{quantity:[125],material:['Матовая плёнка']}}]);
+    return [{positionId:'1',quantity:125,material:'Матовая плёнка',cut:'yes'}];
+  }, true);
+  assert.equal(result.modelStatus,'applied');
+  assert.equal(result.questions,0);
+  assert.equal(result.positions[0].cut,'no');
+  assert.equal(result.answers[0].origin,'model');
+  assert.equal(result.positions[0].quantity,125);
+});
+
+test('при конфликте, выдуманном ответе и сбое модели поля остаются открытыми', async () => {
+  const make = (...notes) => order([snapshot([shape(1,box(3,5,50,45)),...notes])]);
+  const conflict = await qualify(make(note(2,'Тираж: 125'),note(3,'150 шт')), [], () => assert.fail(), true);
+  assert.equal(conflict.positions[0].quantity,null);
+  assert.equal(conflict.modelStatus,'noEvidence');
+  const draft = make(note(2,'Тираж: 125'));
+  const guessed = await qualify(draft, [], () => [{positionId:'1',quantity:126}], true);
+  assert.equal(guessed.modelStatus,'unconfirmed');
+  assert.equal(guessed.positions[0].quantity,null);
+  const unavailable = await qualify(draft, [], () => { throw Error('API'); }, true);
+  assert.equal(unavailable.modelStatus,'unavailable');
+  assert.equal(unavailable.positions[0].quantity,null);
+});
+
 test('при отсутствии указаний применяется один макет без резки и сохраняется основание', async () => {
   const file = snapshot([shape(1,box(3,5,50,45))], { path:'C:\\Заказ\\Наклейки матовая.cdr' });
   const result = await qualify(order([file]));

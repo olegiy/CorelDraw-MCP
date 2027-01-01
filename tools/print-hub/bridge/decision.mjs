@@ -1,10 +1,16 @@
 import { z } from 'zod';
 import { estimate } from '../../../.agents/skills/coreldraw-order-estimate/scripts/estimate.mjs';
-import { collectSuggestions } from './provider.mjs';
+import { collectSuggestions, confirmedAnswers } from './provider.mjs';
 
 const normalize = text => (text ?? '').normalize('NFC').toLowerCase().replaceAll('ё', 'е').trim();
 const unique = values => [...new Set(values)];
 const quantityPattern = /(?<![\p{L}\d.,-])(\d{1,9})\s*(шт(?:ук(?:а|и)?)?|лист(?:а|ов)?|блок(?:а|ов)?)(?![\p{L}\d])/giu;
+const labeledQuantity = /^тираж\s*[:=]?\s*(\d{1,9})\.?$/u;
+const labeledCut = /^(?:резка\s*[:=]\s*)?контурная резка$/u;
+const namedFilm = new Map([
+  ['matte vinyl','Матовая плёнка'], ['glossy vinyl','Глянцевая плёнка'], ['clear vinyl','Прозрачная плёнка'],
+]);
+const labeledFilm = text => namedFilm.get(text.match(/^(?:материал|носитель)\s*[:=]\s*(.+)$/u)?.[1]);
 const sheetUnit = unit => /^(лист|блок)/u.test(normalize(unit));
 const knownMaterial = /прозрач(?:ка|ке|н\p{L}*\s+пленк\p{L}*)|матов\p{L}*|глян(?:ец|цев\p{L}*)|термопленк\p{L}*|флекс|холст\p{L}*|фотобумаг\p{L}*|бумаг\p{L}*/u;
 const cutPattern = /(?<!\p{L})(без\s+резки|с\s+резкой|резка\s*[:=]\s*(?:да|нет))(?!\p{L})/gu;
@@ -24,7 +30,7 @@ const answerFields = {
   cut: z.enum(['yes', 'no']).optional(),
 };
 export const answerSchema = z.strictObject({
-  binding: bindingSchema, ...answerFields, note: z.string().trim().min(1).max(500),
+  binding: bindingSchema, ...answerFields, note: z.string().trim().min(1).max(500), origin:z.literal('model').optional(),
 }).refine(value => value.quantity !== undefined || value.material !== undefined || value.cut !== undefined);
 export const versionAnswerSchema = z.strictObject({
   source:bindingSchema, print:bindingSchema, note:z.string().trim().min(1).max(500),
@@ -72,6 +78,7 @@ function mayBeCutContour(item) {
 function isNote(item) {
   if (item.type !== 'text' || item.text_truncated) return false;
   const text = normalize(item.text);
+  if (labeledQuantity.test(text) || labeledCut.test(text) || labeledFilm(text)) return true;
   if (jointPattern.test(text)) return true;
   if (!quantityTokens(text).length && !knownMaterial.test(text) && !cutValues(text).length) return false;
   const left = text.replace(quantityPattern, '').replace(cutPattern, '')
@@ -312,7 +319,7 @@ function compareVersions(versions, positions, inputs, answers) {
   if (used.size !== answers.length) throw Error('Связь версий потеряла привязку к снимку или ревизии заказа.');
 }
 
-export async function qualify(snapshot, answers = [], provider) {
+export async function qualify(snapshot, answers = [], provider, automatic = false) {
   const { orderId, revision, files } = snapshot;
   if (typeof orderId !== 'string' || !Number.isSafeInteger(revision) || revision < 1 || !Array.isArray(files) || !files.length)
     throw Error('Проверьте заказ и ревизию сохранённых снимков.');
@@ -349,7 +356,7 @@ export async function qualify(snapshot, answers = [], provider) {
   for (const version of versions)
     for (const key of [pageKey(version.sourceFile,version.sourcePage),pageKey(version.printFile,version.printPage)])
       links.set(key,version.reason);
-  const positions = [], usedAnswers = new Set(), inputs = new Map();
+  const positions = [], usedAnswers = new Set(), inputs = new Map(), modelEvidence = new Map();
   for (const {fileIndex,file,page,all,top,notes,marks,roots,evidence,masters} of pageWork) {
     const areas = regions(page,roots,notes,marks);
     const rootRefs = new Set(roots.map(item => item.ref));
@@ -374,28 +381,37 @@ export async function qualify(snapshot, answers = [], provider) {
         .filter(x => x.name).map(x => ({text:x.name,source:'Имя объекта ' + x.ref}));
       const truncated = page.name_truncated || top.some(item => item.type === 'text' && item.text_truncated);
       const uncertainGeometry = (file.warnings ?? []).some(warning => !/^Проверьте габариты перед расчётом|^У печатаемых объектов без подтверждённых габаритов|^TraceDraw уменьшил разрешение/u.test(warning));
-      const contourPossible = [...masters,...service,...area.roots.flatMap(root => byRoot.get(root.ref))]
-        .some(mayBeCutContour);
+      const contourCandidates = [...masters,...service,...area.roots.flatMap(root => byRoot.get(root.ref))];
+      const contourPossible = contourCandidates.some(mayBeCutContour);
       // A quantity repeated in the filename and notes is one value, not a sum.
       const quantities = scalar(sources,text => quantityTokens(text).filter(v => !block || v.unit === 'block')
         .filter(v => block || v.unit === 'piece').map(v => v.quantity));
       const materials = scalar(sources,materialValues);
       const cuts = scalar(sources,cutValues);
-      const quantityMentioned = [...evidence,...sources].some(({text}) => normalize(text).match(quantityPattern)?.length);
+      const technicalNotes = sources.filter(({source}) => source.startsWith('Подпись ')).map(({text}) => normalize(text));
+      const quantityHints = unique(technicalNotes.map(text => Number(text.match(labeledQuantity)?.[1]))
+        .filter(value => Number.isInteger(value) && value > 0));
+      const materialHints = unique(technicalNotes.map(labeledFilm).filter(Boolean));
+      const cutHint = technicalNotes.some(text => labeledCut.test(text));
+      const quantityConflict = !block && unique([...quantities.candidates,...quantityHints]).length > 1;
+      const materialConflict = unique([...materials.candidates,...materialHints]).length > 1;
+      const quantityMentioned = [...evidence,...sources].some(({text}) =>
+        quantityTokens(text).length || labeledQuantity.test(normalize(text)));
       const defaultQuantity = area.method && !truncated && !quantityMentioned ? 1 : null;
-      const quantity = applied?.quantity ?? quantities.value ?? defaultQuantity;
-      const material = applied?.material ?? materials.value;
+      const quantity = applied?.quantity ?? (quantityConflict ? null : quantities.value ?? defaultQuantity);
+      const material = applied?.material ?? (materialConflict ? null : materials.value);
       const canInferNoCut = area.roots.length > 0 && !contourPossible && !uncertainGeometry && !truncated;
-      const cut = applied?.cut ?? (cuts.value === 'yes' && canInferNoCut || cuts.value === 'no' && contourPossible
-        ? null : cuts.value) ?? (cuts.candidates.length === 0 && canInferNoCut ? 'no' : null);
+      const cut = applied?.cut ?? (cuts.value === 'yes' && canInferNoCut || cuts.value === 'no' && (contourPossible || cutHint)
+        ? null : cuts.value) ?? (cuts.candidates.length === 0 && canInferNoCut &&
+          !sources.some(({text}) => labeledCut.test(normalize(text))) ? 'no' : null);
       const issues = [];
       const add = (kind,message) => issues.push({ kind,message });
       const version = links.get(pageKey(fileIndex,page.page_index));
       if (version) add('version',version);
       if (!area.method) add('geometry',area.reason);
-      if (!quantity) add('quantity',quantities.candidates.length > 1 ? 'Найдены разные тиражи · ' + quantities.candidates.join(', ') :
+      if (!quantity) add('quantity',quantityConflict || quantities.candidates.length > 1 ? 'Найдены разные тиражи · ' + unique([...quantities.candidates,...quantityHints]).join(', ') :
         block ? 'Сколько целых листов или блоков печатать?' : 'Какой общий тираж этой позиции в штуках?');
-      if (!material) add('material',materials.candidates.length > 1 ? 'Источники указывают разные материалы · ' + materials.candidates.join(', ') :
+      if (!material) add('material',materialConflict ? 'Источники указывают разные материалы · ' + unique([...materials.candidates,...materialHints]).join(', ') :
         'На каком материале печатать эту позицию?');
       if (!cut) add('cut',cuts.candidates.length > 1 ? 'Найдены противоречивые указания о резке.' :
         contourPossible ? 'Найден возможный контур. Подтвердите необходимость резки.' :
@@ -404,6 +420,18 @@ export async function qualify(snapshot, answers = [], provider) {
       if (uncertainGeometry) add('snapshot','Проверьте предупреждения TraceDraw перед использованием снимка.');
       if (truncated)
         add('snapshot','Часть имён или надписей обрезана. Сверьте полное содержание перед использованием тиража.');
+      if (automatic && area.method && !uncertainGeometry && !truncated && !applied && !version) {
+        const hints = {};
+        if (!quantity && !quantityConflict && !block && !quantities.candidates.length && quantityHints.length)
+          hints.quantity = quantityHints;
+        if (!material && !materialConflict && materialHints.length)
+          hints.material = materialHints;
+        const closedNamedContour = contourCandidates.some(item => item.visible && item.closed === true &&
+          cutContourPattern.test(normalize(item.stroke?.color?.name)));
+        if (!cut && !cuts.candidates.length && closedNamedContour && cutHint)
+          hints.cut = ['yes'];
+        if (Object.keys(hints).length) modelEvidence.set(positionId,hints);
+      }
       const isSticker = /(?<!\p{L})(наклейк\p{L}*|стикер\p{L}*)(?!\p{L})/u.test(normalize(sources.map(x => x.text).join(' ')));
       const own = new Set(area.roots.map(x => x.ref));
       const common = new Set(area.marks.map(x => x.ref));
@@ -442,12 +470,13 @@ export async function qualify(snapshot, answers = [], provider) {
         printArea = calculated.printArea ?? calculated.raw;
         if (!issues.length) orderArea = calculated.area;
       }
+      const confirmedSource = applied?.origin === 'model' ? 'Техпометка в снимке, сверенная моделью' : 'Уточнение оператора';
       const position = { binding,fileName:label(file.path),pageName:page.name ?? null,method:area.method,
         reason:area.reason, excludedMethods: ['page','bounds','single','independent'].filter(key => area.method && key !== area.method),
         widthMm,heightMm,quantity,material,cut,quantityUnit:block ? 'block':'piece',quantitySource:applied?.quantity
-          ? 'Уточнение оператора' : quantities.source ?? (defaultQuantity ? 'По умолчанию, тираж в снимке не указан.' : null),
-        materialSource:applied?.material ? 'Уточнение оператора' : materials.source,
-        cutSource:applied?.cut ? 'Уточнение оператора' : cut
+          ? confirmedSource : quantities.source ?? (defaultQuantity ? 'По умолчанию, тираж в снимке не указан.' : null),
+        materialSource:applied?.material ? confirmedSource : materials.source,
+        cutSource:applied?.cut ? confirmedSource : cut
           ? cuts.source ?? 'По умолчанию, контур резки в снимке не найден.' : null,isSticker,
         printArea,productsArea,orderArea,allowanceMm,issues,roles };
       position.rules = ruleMap(position,page,{version});
@@ -456,8 +485,23 @@ export async function qualify(snapshot, answers = [], provider) {
   }
   if (usedAnswers.size !== savedAnswers.length) throw Error('Уточнение потеряло привязку к снимку или ревизии заказа.');
   compareVersions(versions,positions,inputs,checkedVersions.data);
-  await collectSuggestions(positions,provider);
+  let modelStatus;
+  if (automatic) {
+    modelStatus = modelEvidence.size ? 'unconfirmed' : 'noEvidence';
+    if (modelEvidence.size) {
+      try {
+        const verified = await confirmedAnswers(positions,modelEvidence,provider);
+        if (verified.length) return {
+          ...await qualify(snapshot,[...savedAnswers,...verified]), modelStatus:'applied',
+        };
+      } catch {
+        modelStatus = 'unavailable';
+      }
+    }
+  } else {
+    await collectSuggestions(positions,provider);
+  }
   const questions = positions.reduce((sum,p) => sum + p.issues.length,0);
-  return { orderId,revision,rulesVersion:'1.1',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,
+  return { orderId,revision,rulesVersion:'1.1',status:questions ? 'unresolved':'review',questions,positions,versions,answers:savedAnswers,modelStatus,
     versionAnswers:checkedVersions.data };
 }

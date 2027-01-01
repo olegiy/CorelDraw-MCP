@@ -240,7 +240,7 @@ internal sealed class BridgeClient
             throw new BridgeFailure("OUTCOME_UNCERTAIN", "Получен неполный или несогласованный ответ адаптера.");
     }
 
-    private static DirectoryInfo FindProject()
+    internal static DirectoryInfo FindProject()
     {
         for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {

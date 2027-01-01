@@ -193,6 +193,11 @@
                     <StackPanel>
                         <TextBlock Text="Настройки" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
                         <CheckBox x:Name="AutoRun" Content="Проигрывать очередь" Click="ChangeSettings" Margin="0,0,0,9" />
+                        <CheckBox x:Name="AutomaticModelReview" Content="Модель разбирает заказ после чтения CDR"
+                                  Click="ChangeSettings" Margin="0,0,0,9"
+                                  ToolTip="Передаются габариты, типы вопросов и обезличенные техпометки." />
+                        <Button x:Name="ModelSettingsButton" Content="Настройки модели" Click="OpenModelSettings"
+                                HorizontalAlignment="Left" Margin="0,0,0,12" />
                         <CheckBox x:Name="AboveWindows" Content="Поверх окон" Click="ChangeSettings" Margin="0,0,0,9" />
                         <CheckBox x:Name="OpaqueBackground" Content="Непрозрачный фон" Click="ChangeSettings" Margin="0,0,0,9" />
                         <CheckBox x:Name="EnableMotion" Content="Анимация" Click="ChangeSettings" Margin="0,0,0,15" />

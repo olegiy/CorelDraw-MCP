@@ -440,7 +440,8 @@ public partial class App : Application
                 var analyzed = await AnalyzeOrderAsync(order);
                 if (OrderDecision.CanReview(analyzed))
                 {
-                    var reviewed = await ReviewOrderAsync(analyzed!, null, null, null, showQuestions: false);
+                    var reviewed = analyzed!.Decision is not null ? analyzed :
+                        await ReviewOrderAsync(analyzed, null, null, null, showQuestions: false);
                     firstReviewed ??= reviewed;
                 }
             }
@@ -509,12 +510,15 @@ public partial class App : Application
         panel.SetAnalysisActive(true, engine);
         try
         {
-            return await analyzer.AnalyzeAsync(order, updated => Dispatcher.InvokeAsync(() =>
+            var analyzed = await analyzer.AnalyzeAsync(order, updated => Dispatcher.InvokeAsync(() =>
             {
                 activeAnalysisOrder = updated.Analysis?.State == CdrAnalysisState.Running ? updated : null;
                 panel.UpdateOrder(updated);
                 Render();
             }).Task, engine);
+            return preferences.AutomaticModelReview && !preferences.Paused && OrderDecision.CanReview(analyzed)
+                ? await ReviewOrderAsync(analyzed!, null, null, null, showQuestions: false) ?? analyzed
+                : analyzed;
         }
         catch (BridgeFailure error) { MessageBox.Show(panel, error.Message, "Print Hub"); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -546,7 +550,8 @@ public partial class App : Application
         panel.SetReviewActive(true);
         try
         {
-            var updated = await qualifier.ReviewAsync(order, binding, answer, versionAnswer, lifetime.Token);
+            var updated = await qualifier.ReviewAsync(order, binding, answer, versionAnswer, lifetime.Token,
+                useModel: preferences.AutomaticModelReview && binding is null && versionAnswer is null);
             panel.UpdateOrder(updated);
             if (showQuestions) panel.ShowQuestions(updated.OrderId);
             return updated;

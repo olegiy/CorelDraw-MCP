@@ -21,6 +21,7 @@ internal sealed record DemoPreferences
     public bool Opaque { get; set; }
     public bool Motion { get; set; } = true;
     public bool Paused { get; set; }
+    public bool AutomaticModelReview { get; set; }
 
     public static DemoPreferences Load(bool demo)
     {

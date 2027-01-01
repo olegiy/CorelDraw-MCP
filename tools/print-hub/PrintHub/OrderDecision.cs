@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 namespace PrintHub;
 
 public sealed record PositionBinding(string OrderId, int Revision, int FileIndex, string Sha256, int PageIndex, string PositionId);
-public sealed record PositionAnswer(PositionBinding Binding, int? Quantity, string? Material, string? Cut, string Note);
+public sealed record PositionAnswer(PositionBinding Binding, int? Quantity, string? Material, string? Cut, string Note, string? Origin = null);
 public sealed record VersionAnswer(PositionBinding Source, PositionBinding Print, string? Note);
 public sealed record DecisionIssue(string Kind, string Message);
 public sealed record DecisionRule(int Number, string Status, string Reason);
@@ -31,7 +31,7 @@ public sealed record PositionDecision(PositionBinding Binding, string FileName, 
 public sealed record OrderDecision(string OrderId, int Revision, string Status, int Questions,
     IReadOnlyList<PositionDecision> Positions, IReadOnlyList<VersionReview> Versions,
     IReadOnlyList<PositionAnswer> Answers, IReadOnlyList<VersionAnswer>? VersionAnswers = null, DateTimeOffset SavedAt = default,
-    string? RulesVersion = null)
+    string? RulesVersion = null, string? ModelStatus = null)
 {
     internal static bool CanReview(QueueOrder? order) =>
         order?.Analysis?.State is CdrAnalysisState.Analyzed or CdrAnalysisState.Review &&
@@ -46,7 +46,7 @@ internal sealed class OrderQualifier(OrderStore store)
     };
 
     internal async Task<QueueOrder> ReviewAsync(QueueOrder selected, PositionBinding? binding,
-        PositionAnswer? replacement, VersionAnswer? versionAnswer, CancellationToken token)
+        PositionAnswer? replacement, VersionAnswer? versionAnswer, CancellationToken token, bool useModel = false)
     {
         var order = await store.LoadAsync(selected.OrderId, token);
         if (!OrderDecision.CanReview(order) || order!.Revision != selected.Revision ||
@@ -84,7 +84,7 @@ internal sealed class OrderQualifier(OrderStore store)
         }).ToArray();
 
         var requestId = Guid.NewGuid().ToString("N");
-        var request = new { version = 1, requestId, orderId = order.OrderId, order.Revision, sources, answers, versionAnswers };
+        var request = new { version = 1, requestId, orderId = order.OrderId, order.Revision, sources, answers, versionAnswers, useModel };
         var start = BridgeClient.CreateStartInfo("decision-main.mjs");
         using var process = new Process { StartInfo = start };
         try
@@ -125,7 +125,10 @@ internal sealed class OrderQualifier(OrderStore store)
         if (latest?.Revision != order.Revision || latest.Analysis?.RequestId != analysis.RequestId ||
             latest.Decision?.SavedAt != order.Decision?.SavedAt)
             throw new BridgeFailure("STALE_DECISION", "Заказ изменился до сохранения уточнений.");
-        var updated = latest with { Decision = result with { SavedAt = DateTimeOffset.UtcNow } };
+        var updated = latest with { Decision = result with
+        {
+            SavedAt = DateTimeOffset.UtcNow, ModelStatus = result.ModelStatus ?? latest.Decision?.ModelStatus
+        } };
         await store.SaveAsync(updated, token);
         return updated;
     }

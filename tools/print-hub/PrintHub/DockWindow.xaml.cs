@@ -66,6 +66,9 @@ public partial class DockWindow : Window
                 AnalyzeVgCoreButton.Visibility = ClearButton.Visibility = Visibility.Visible;
         }
         WidgetTransparency.Value = preferences.WidgetTransparency;
+        AutomaticModelReview.Visibility = demoMode ? Visibility.Collapsed : Visibility.Visible;
+        ModelSettingsButton.Visibility = AutomaticModelReview.Visibility;
+        AutomaticModelReview.IsChecked = preferences.AutomaticModelReview;
         UpdateTransparencyLabel();
     }
 
@@ -438,6 +441,9 @@ public partial class DockWindow : Window
         EnableMotion.IsChecked = preferences.Motion;
     }
 
+    private void OpenModelSettings(object sender, RoutedEventArgs args) =>
+        new ModelSettingsWindow { Owner = this, Topmost = Topmost }.ShowDialog();
+
     private void ChangeTransparency(object sender, RoutedPropertyChangedEventArgs<double> args)
     {
         if (!IsLoaded || preferences.WidgetTransparency == (int)args.NewValue) return;
@@ -455,6 +461,7 @@ public partial class DockWindow : Window
         preferences.Topmost = AboveWindows.IsChecked == true;
         preferences.Opaque = OpaqueBackground.IsChecked == true;
         preferences.Motion = EnableMotion.IsChecked == true;
+        preferences.AutomaticModelReview = !demoMode && AutomaticModelReview.IsChecked == true;
         preferences.Save();
         Updated?.Invoke();
     }

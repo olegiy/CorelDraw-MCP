@@ -27,6 +27,13 @@ public partial class QuestionEditor : UserControl
         decision = value;
         Header.Text = value is null ? "Выберите «Разобрать заказ» после чтения CDR." :
             value.Questions > 0 ? $"Вопросов по заказу · {value.Questions}" : "Данные подготовлены к проверке";
+        Header.Text += value?.ModelStatus switch
+        {
+            "applied" => "\nМодель подтвердила часть параметров по техпометкам.",
+            "unavailable" => "\nМодель недоступна. Сохранён локальный разбор.",
+            "noEvidence" or "unconfirmed" when value.Questions > 0 => "\nДля оставшихся вопросов нужны данные заказа.",
+            _ => ""
+        };
         Fields.Visibility = value is null ? Visibility.Collapsed : Visibility.Visible;
         if (value is null)
         {
